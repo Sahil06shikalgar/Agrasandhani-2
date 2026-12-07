@@ -1,0 +1,21 @@
+# Dependencies & build output
+node_modules/
+dist/
+com.agrasandhani/ios/build/
+com.agrasandhani/android/**/build/
+DerivedData/
+
+# Reference binary — local only, never commit (see AGENTS.md)
+/app-debug.apk
+*.apk
+
+# Generated
+graphify-out/
+*.log
+.DS_Store
+.vscode/
+
+# Local env / secrets
+.env
+.env.*
+!.env.example
