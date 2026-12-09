@@ -40,10 +40,35 @@ export interface ShapeGeometry {
   y2: number;
 }
 
+export type UiTextSize = 's' | 'm' | 'l' | 'xl';
+export type ProvenanceIdMode = 'name' | 'hash' | 'anon';
+export type UiHandedness = 'right' | 'left';
+
 export interface UserSettings {
   theme: ThemeMode;
   defaultHighlightColor: HighlightColor;
   onboardingCompleted: boolean;
+  /** In-app display name (native home-screen name changes only on rebuild). */
+  displayName?: string;
+  uiTextSize?: UiTextSize;
+  documentFont?: string;
+  defaultRightTab?: 'workspace' | 'notes';
+  defaultSplitPercent?: number;
+  defaultCanvasZoom?: number;
+  /** Embed invisible provenance code into exports (default on). */
+  embedProvenance?: boolean;
+  provenanceIdMode?: ProvenanceIdMode;
+  handedness?: UiHandedness;
+  reduceMotion?: boolean;
+  pencilOnlyDefault?: boolean;
+  /** FingerDraw: touch input draws like a stylus (overrides pencil-only). */
+  fingerDraw?: boolean;
+  courtApiBaseUrl?: string;
+  courtApiKey?: string;
+  /** Tool ids hidden from rails (see lib/toolVisibility TOOL_CATALOG). */
+  hiddenTools?: string[];
+  /** Custom rail tool order (tool ids, first = topmost). */
+  toolOrder?: string[];
 }
 
 export interface User {
@@ -67,9 +92,18 @@ export interface Collaborator {
   addedAt: string;
 }
 
+export interface Folder {
+  id: string;
+  ownerId: string;
+  name: string;
+  parentId: string | null;
+  createdAt: string;
+}
+
 export interface Project {
   id: string;
   ownerId: string;
+  folderId?: string | null;
   title: string;
   description: string;
   icon: string;
@@ -130,7 +164,14 @@ export interface AudioNote {
   createdAt: string;
 }
 
+export interface ThoughtTrain {
+  id: string;
+  color: HighlightColor;
+  createdAt: string;
+}
+
 export interface ExcerptCard {
+  chainId?: string | null;
   id: string;
   projectId: string;
   documentId: string;
@@ -141,6 +182,7 @@ export interface ExcerptCard {
   surroundingContext?: string;
   color: HighlightColor;
   comment: string;
+  tags?: string[];
   annotationId?: string;
   sourcePosition: {
     rects: NormalizedRect[];
@@ -154,11 +196,13 @@ export interface ExcerptCard {
 }
 
 export interface IdeaCard {
+  chainId?: string | null;
   id: string;
   projectId: string;
   title: string;
   text: string;
   color: HighlightColor;
+  tags?: string[];
   canvasX: number;
   canvasY: number;
   canvasWidth: number;
@@ -177,6 +221,67 @@ export interface CardConnection {
   createdAt: string;
 }
 
+export type LinkEndpointKind =
+  | 'pdf-annotation'
+  | 'pdf-page'
+  | 'pdf-area'
+  | 'excerpt-card'
+  | 'idea-card'
+  | 'note'
+  | 'note-block'
+  | 'court-case'
+  | 'act-section';
+
+export interface LinkAnchor {
+  x: number;
+  y: number;
+}
+
+/**
+ * One end of a universal connection. `id` is unique within its kind;
+ * the optional fields carry everything needed to jump back to it and to
+ * render a readable snapshot even if the target later moves.
+ */
+export interface LinkEndpoint {
+  kind: LinkEndpointKind;
+  id: string;
+  label?: string;
+  documentId?: string;
+  pageNumber?: number;
+  annotationId?: string;
+  noteId?: string;
+  blockId?: string;
+  cardId?: string;
+  snapshotText?: string;
+  snapshotRects?: NormalizedRect[];
+  url?: string;
+  anchor?: LinkAnchor;
+}
+
+export type SpaceLinkStatus = 'active' | 'broken';
+
+/**
+ * A connection that can join anything to anything across PDFspace,
+ * Workspace, and Notespace. Survives reloads via the workspace journal
+ * and project export/import (endpoint ids are remapped on import).
+ */
+export interface SpaceLink {
+  id: string;
+  projectId: string;
+  source: LinkEndpoint;
+  target: LinkEndpoint;
+  relation: string;
+  /** User-chosen connection colour (user content, not interface chrome). */
+  color: string;
+  /** User-adjusted whip midpoint offset, in the host space's coordinates. */
+  bend: LinkAnchor;
+  sourceAnchor: LinkAnchor;
+  targetAnchor: LinkAnchor;
+  createdAt: string;
+  updatedAt: string;
+  status: SpaceLinkStatus;
+}
+
 export interface WorkspaceInkStroke {
   color: string;
   width: number;
@@ -191,6 +296,10 @@ export interface NoteItem {
   richTextContent: string;
   inkStrokes?: WorkspaceInkStroke[];
   audioNotes?: AudioNote[];
+  paperColor?: string;
+  documentFont?: string;
+  paperRuling?: 'blank' | 'ruled' | 'dotted' | 'grid';
+  textureIntensity?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -223,9 +332,14 @@ export interface WorkspaceData {
   excerpts: ExcerptCard[];
   ideas: IdeaCard[];
   connections: CardConnection[];
+  /** Universal cross-space links (PDF ↔ Workspace ↔ Notes). */
+  links?: SpaceLink[];
   notes: NoteItem[];
   comments: ProjectComment[];
   workspaceInk?: WorkspaceInkStroke[];
+  thoughtTrains?: ThoughtTrain[];
+  /** True once card positions were migrated into the infinite-canvas centre. */
+  canvasInfiniteV1?: boolean;
   notifications?: WorkspaceNotification[];
   exportHistory?: ExportHistoryItem[];
 }

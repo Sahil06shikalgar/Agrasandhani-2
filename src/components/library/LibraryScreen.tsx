@@ -1,22 +1,28 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArrowDownAZ,
+  ArrowUp,
   ArrowUpAZ,
-  BookOpen,
   Calendar,
   Check,
+  ChevronDown,
+  ChevronRight,
   CircleHelp,
   Cloud,
   Copy,
   Download,
   FileText,
+  Folder,
   FolderOpen,
   FolderPlus,
+  Gavel,
   Globe,
+  GraduationCap,
   LayoutGrid,
   List,
   LogOut,
+  MoveRight,
   PenLine,
   Plus,
   Search,
@@ -26,7 +32,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { HighlightColor, Project, ThemeMode } from '../../types/agrasandhani';
+import type { Folder as FolderType, HighlightColor, Project, ThemeMode } from '../../types/agrasandhani';
 import { useAuth } from '../../context/AuthContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { openInAppBrowser } from '../../lib/inAppBrowser';
@@ -34,6 +40,10 @@ import { formatRelativeTime } from '../../lib/storage';
 import { exportTextFile } from '../../lib/nativeExport';
 import { READING_MODES } from '../../lib/themes';
 import { ThemeSwitcher } from '../common/ThemeSwitcher';
+import { GuidedTour } from '../common/GuidedTour';
+import { HOME_TOUR_STEPS } from './homeTourSteps';
+import { CasesPanel } from '../cases/CasesPanel';
+import { SuccessPage } from '../common/StatusPages';
 
 type SortField = 'lastOpened' | 'name' | 'documents';
 type ViewMode = 'grid' | 'list';
@@ -44,7 +54,7 @@ interface BannerState {
 }
 
 export const LibraryScreen: React.FC = () => {
-  const { user, signOut, updateProfileAndSettings } = useAuth();
+  const { user, signOut, updateProfileAndSettings, setSettingsOpen } = useAuth();
   const {
     projects,
     isLoadingProjects,
@@ -61,18 +71,28 @@ export const LibraryScreen: React.FC = () => {
     searchAllProjects,
     exportProjectPackage,
     importProjectPackage,
+    folders,
+    createFolder,
+    renameFolder,
+    deleteFolder,
+    moveProject,
   } = useWorkspace();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
+  const [importSuccess, setImportSuccess] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+  const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState<
+    string | null
+  >(null);
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [sortBy, setSortBy] = useState<SortField>('lastOpened');
   const [sortAsc, setSortAsc] = useState(false);
   const [showProjectModal, setShowProjectModal] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [profileName, setProfileName] = useState(user?.name ?? '');
   const [projectTitle, setProjectTitle] = useState('');
   const [projectDescription, setProjectDescription] = useState('');
   const [isSavingProject, setIsSavingProject] = useState(false);
@@ -80,15 +100,106 @@ export const LibraryScreen: React.FC = () => {
     string | null
   >(null);
   const [banner, setBanner] = useState<BannerState | null>(null);
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('agrasandhani_active_folder_v1') || null;
+    } catch {
+      return null;
+    }
+  });
+  const [expandedFolderIds, setExpandedFolderIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem('agrasandhani_expanded_folders_v1');
+      return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const [folderDraft, setFolderDraft] = useState<{ parentId: string | null; name: string } | null>(null);
+  const [editingFolder, setEditingFolder] = useState<{ id: string; name: string } | null>(null);
+  const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
+  const [movePickerProjectId, setMovePickerProjectId] = useState<string | null>(null);
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
+  const [courtCasesOpenSignal, setCourtCasesOpenSignal] = useState(0);
+  const [helpTourOpen, setHelpTourOpen] = useState(false);
+
+  const folderById = new Map(folders.map((f) => [f.id, f]));
+  const folderChildren = (parentId: string | null): FolderType[] =>
+    folders
+      .filter((f) => (f.parentId ?? null) === parentId)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  const folderSubtreeIds = (rootId: string): Set<string> => {
+    const ids = new Set<string>([rootId]);
+    const queue = [rootId];
+    while (queue.length) {
+      const cur = queue.pop()!;
+      for (const child of folderChildren(cur)) {
+        if (!ids.has(child.id)) {
+          ids.add(child.id);
+          queue.push(child.id);
+        }
+      }
+    }
+    return ids;
+  };
+  const folderPath = (folderId: string): FolderType[] => {
+    const path: FolderType[] = [];
+    let cur: FolderType | undefined = folderById.get(folderId);
+    const guard = new Set<string>();
+    while (cur && !guard.has(cur.id)) {
+      guard.add(cur.id);
+      path.unshift(cur);
+      cur = cur.parentId ? folderById.get(cur.parentId) : undefined;
+    }
+    return path;
+  };
+  const folderDepth = (folderId: string): number => folderPath(folderId).length;
+  const folderProjectCount = (folderId: string): number => {
+    const ids = folderSubtreeIds(folderId);
+    return projects.filter(
+      (p) => !p.isArchived && p.folderId && ids.has(p.folderId)
+    ).length;
+  };
+  useEffect(() => {
+    const el = breadcrumbRef.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, [activeFolderId]);
+
+  const toggleFolderExpanded = (folderId: string) => {
+    setExpandedFolderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      try {
+        localStorage.setItem('agrasandhani_expanded_folders_v1', JSON.stringify([...next]));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+  const selectFolder = (folderId: string | null) => {
+    setActiveFolderId(folderId);
+    try {
+      if (folderId) localStorage.setItem('agrasandhani_active_folder_v1', folderId);
+      else localStorage.removeItem('agrasandhani_active_folder_v1');
+    } catch {
+      // ignore
+    }
+  };
 
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const packageInputRef = useRef<HTMLInputElement | null>(null);
+  const breadcrumbRef = useRef<HTMLDivElement | null>(null);
 
   const showOnboarding = !user?.settings?.onboardingCompleted;
+
+  const activeFolderIdSet = activeFolderId ? folderSubtreeIds(activeFolderId) : null;
 
   const filteredProjects = projects
     .filter((proj) => {
       if (!!proj.isArchived !== showArchived) return false;
+      if (activeFolderIdSet && !(proj.folderId && activeFolderIdSet.has(proj.folderId))) return false;
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
       return (
@@ -110,6 +221,13 @@ export const LibraryScreen: React.FC = () => {
       return sortAsc ? cmp : -cmp;
     });
 
+  const visibleFolders =
+    showArchived || searchQuery.trim() ? [] : folderChildren(activeFolderId ?? null);
+  const draftHere =
+    !!folderDraft && (folderDraft.parentId ?? null) === (activeFolderId ?? null);
+  const activeFolder = activeFolderId ? folderById.get(activeFolderId) : undefined;
+  const parentFolder = activeFolder?.parentId ? folderById.get(activeFolder.parentId) : null;
+
   const globalHits =
     searchQuery.trim().length >= 2 ? searchAllProjects(searchQuery) : [];
 
@@ -124,6 +242,7 @@ export const LibraryScreen: React.FC = () => {
         setShowProjectModal(false);
       } else {
         const created = await createProject(projectTitle, projectDescription);
+        if (activeFolderId) moveProject(created.id, activeFolderId);
         setShowProjectModal(false);
         openProject(created.id);
       }
@@ -177,10 +296,7 @@ export const LibraryScreen: React.FC = () => {
     try {
       const text = await file.text();
       const imported = await importProjectPackage(text);
-      setBanner({
-        type: 'info',
-        message: `Imported shared project "${imported.title}" with all documents, notes, and workspace cards intact.`,
-      });
+      setImportSuccess({ id: imported.id, title: imported.title });
     } catch (err) {
       setBanner({
         type: 'error',
@@ -201,14 +317,356 @@ export const LibraryScreen: React.FC = () => {
     });
   };
 
+  if (importSuccess) {
+    return (
+      <SuccessPage
+        title="Project imported"
+        message={`"${importSuccess.title}" and all its documents, notes, and workspace cards are intact.`}
+        primaryLabel="Open project"
+        onPrimary={() => {
+          const id = importSuccess.id;
+          setImportSuccess(null);
+          openProject(id);
+        }}
+        secondaryLabel="Back to library"
+        onSecondary={() => setImportSuccess(null)}
+      />
+    );
+  }
+
+
+  const startNewFolderDraft = () => {
+    const parentId = activeFolderId ?? null;
+    if (parentId) {
+      setExpandedFolderIds((prev) => {
+        if (prev.has(parentId)) return prev;
+        const next = new Set(prev).add(parentId);
+        try {
+          localStorage.setItem('agrasandhani_expanded_folders_v1', JSON.stringify([...next]));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    }
+    setFolderDraft({ parentId, name: '' });
+  };
+
+  const commitFolderDraft = () => {
+    if (!folderDraft) return;
+    const created = createFolder(folderDraft.name, folderDraft.parentId);
+    setFolderDraft(null);
+    if (created) {
+      if (created.parentId) {
+        setExpandedFolderIds((prev) => {
+          if (prev.has(created.parentId!)) return prev;
+          const next = new Set(prev).add(created.parentId!);
+          try {
+            localStorage.setItem('agrasandhani_expanded_folders_v1', JSON.stringify([...next]));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+      selectFolder(created.id);
+    }
+  };
+
+  const folderDropProps = (targetId: string | null) => {
+    const dragKey = targetId ?? '__root__';
+    return {
+      onDragOver: (e: React.DragEvent) => {
+        if (e.dataTransfer.types.includes('text/agrasandhani-project')) {
+          e.preventDefault();
+          setDragOverFolderId(dragKey);
+        }
+      },
+      onDragLeave: () =>
+        setDragOverFolderId((cur) => (cur === dragKey ? null : cur)),
+      onDrop: (e: React.DragEvent) => {
+        const pid = e.dataTransfer.getData('text/agrasandhani-project');
+        setDragOverFolderId(null);
+        if (pid) {
+          e.preventDefault();
+          moveProject(pid, targetId);
+        }
+      },
+    };
+  };
+
+  const renderFolderActions = (folder: FolderType, iconSize: number) => (
+    <>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label={`New subfolder in ${folder.name}`}
+        title="New subfolder"
+        onClick={() => {
+          selectFolder(folder.id);
+          setFolderDraft({ parentId: folder.id, name: '' });
+        }}
+      >
+        <Plus size={iconSize} />
+      </button>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label={`Rename folder ${folder.name}`}
+        title="Rename folder"
+        onClick={() => setEditingFolder({ id: folder.id, name: folder.name })}
+      >
+        <PenLine size={iconSize} />
+      </button>
+      <button
+        type="button"
+        className="icon-btn text-danger"
+        aria-label={`Delete folder ${folder.name}`}
+        title="Delete folder"
+        onClick={() => setConfirmDeleteFolderId(folder.id)}
+      >
+        <Trash2 size={iconSize} />
+      </button>
+    </>
+  );
+
+  const renderFolderRenameInput = (folder: FolderType) => (
+    <input
+      type="text"
+      className="folder-rename-input"
+      value={editingFolder?.name ?? ''}
+      aria-label={`Rename ${folder.name}`}
+      onChange={(e) => setEditingFolder({ id: folder.id, name: e.target.value })}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && editingFolder) {
+          renameFolder(folder.id, editingFolder.name);
+          setEditingFolder(null);
+        }
+        if (e.key === 'Escape') setEditingFolder(null);
+      }}
+      onBlur={() => {
+        if (editingFolder && editingFolder.id === folder.id) {
+          renameFolder(folder.id, editingFolder.name);
+          setEditingFolder(null);
+        }
+      }}
+      autoFocus
+    />
+  );
+
+  const renderFolderDraftInput = () => (
+    <input
+      type="text"
+      className="folder-draft-input"
+      value={folderDraft?.name ?? ''}
+      onChange={(e) => setFolderDraft((d) => (d ? { ...d, name: e.target.value } : d))}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commitFolderDraft();
+        if (e.key === 'Escape') setFolderDraft(null);
+      }}
+      placeholder="Folder name"
+      aria-label="New folder name"
+      autoFocus
+    />
+  );
+
+  const folderTileMeta = (folder: FolderType) => (
+    <>
+      <span>
+        <FileText size={12} /> {folderProjectCount(folder.id)} projects
+      </span>
+      <span>
+        <Folder size={12} /> {folderChildren(folder.id).length} folders
+      </span>
+    </>
+  );
+
+  const renderFolderTile = (folder: FolderType) => {
+    const editing = editingFolder?.id === folder.id;
+    return (
+      <article
+        key={folder.id}
+        className={`project-tile folder-tile ${dragOverFolderId === folder.id ? 'drag-over' : ''}`}
+        {...folderDropProps(folder.id)}
+      >
+        <div
+          className="project-tile-preview folder-tile-preview"
+          role="button"
+          tabIndex={0}
+          aria-label={`Open folder ${folder.name}`}
+          title={folderPath(folder.id).map((s) => s.name).join(' / ')}
+          onClick={() => selectFolder(folder.id)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              selectFolder(folder.id);
+            }
+          }}
+        >
+          <FolderOpen size={44} className="folder-tile-icon" />
+        </div>
+        <div className="project-tile-info">
+          {editing ? (
+            renderFolderRenameInput(folder)
+          ) : (
+            <button
+              type="button"
+              className="project-tile-title"
+              onClick={() => selectFolder(folder.id)}
+            >
+              {folder.name}
+            </button>
+          )}
+          <div className="project-tile-meta">{folderTileMeta(folder)}</div>
+          <div className="project-tile-actions">{renderFolderActions(folder, 13)}</div>
+        </div>
+      </article>
+    );
+  };
+
+  const renderFolderRow = (folder: FolderType) => {
+    const editing = editingFolder?.id === folder.id;
+    const meta = `${folderProjectCount(folder.id)} projects · ${folderChildren(folder.id).length} folders`;
+    return (
+      <div
+        key={folder.id}
+        className={`project-list-row folder-list-row ${dragOverFolderId === folder.id ? 'drag-over' : ''}`}
+        {...folderDropProps(folder.id)}
+      >
+        {editing ? (
+          <div className="project-list-main">
+            <FolderOpen size={17} className="text-accent" />
+            {renderFolderRenameInput(folder)}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="project-list-main"
+            onClick={() => selectFolder(folder.id)}
+            title={folderPath(folder.id).map((s) => s.name).join(' / ')}
+          >
+            <Folder size={17} className="text-accent" />
+            <span className="font-semibold">{folder.name}</span>
+            <span className="muted-text text-xs">{meta}</span>
+          </button>
+        )}
+        <div className="inline-flex items-center gap-1">
+          {renderFolderActions(folder, 14)}
+        </div>
+      </div>
+    );
+  };
+
+  const renderUpTile = () => {
+    const targetId = activeFolder?.parentId ?? null;
+    const label = parentFolder?.name ?? 'Home';
+    return (
+      <article
+        className={`project-tile folder-tile folder-up-tile ${dragOverFolderId === (targetId ?? '__root__') ? 'drag-over' : ''}`}
+        {...folderDropProps(targetId)}
+      >
+        <div
+          className="project-tile-preview folder-tile-preview"
+          role="button"
+          tabIndex={0}
+          aria-label={`Up to ${label}`}
+          onClick={() => selectFolder(targetId)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              selectFolder(targetId);
+            }
+          }}
+        >
+          <ArrowUp size={44} className="folder-tile-icon" />
+        </div>
+        <div className="project-tile-info">
+          <button
+            type="button"
+            className="project-tile-title"
+            onClick={() => selectFolder(targetId)}
+          >
+            {label}
+          </button>
+          <div className="project-tile-meta">
+            <span>Up one level</span>
+          </div>
+        </div>
+      </article>
+    );
+  };
+
+  const renderUpRow = () => {
+    const targetId = activeFolder?.parentId ?? null;
+    const label = parentFolder?.name ?? 'Home';
+    return (
+      <div
+        className={`project-list-row folder-list-row folder-up-row ${dragOverFolderId === (targetId ?? '__root__') ? 'drag-over' : ''}`}
+        {...folderDropProps(targetId)}
+      >
+        <button
+          type="button"
+          className="project-list-main"
+          onClick={() => selectFolder(targetId)}
+        >
+          <ArrowUp size={17} className="text-accent" />
+          <span className="font-semibold">{label}</span>
+          <span className="muted-text text-xs">Up one level</span>
+        </button>
+      </div>
+    );
+  };
+
+  const renderFolderDraftTile = () => (
+    <article className="project-tile folder-tile folder-draft-tile">
+      <div className="project-tile-preview folder-tile-preview">
+        <FolderPlus size={44} className="folder-tile-icon text-accent" />
+      </div>
+      <div className="project-tile-info">
+        {renderFolderDraftInput()}
+        <div className="project-tile-meta">
+          <span>New folder</span>
+        </div>
+      </div>
+    </article>
+  );
+
+  const renderFolderDraftListRow = () => (
+    <div className="project-list-row folder-list-row folder-draft-row folder-line">
+      <div className="project-list-main">
+        <FolderPlus size={17} className="text-accent" />
+        {renderFolderDraftInput()}
+      </div>
+    </div>
+  );
+
+  const renderMovePickerNode = (folder: FolderType, depth: number): React.ReactNode => (
+    <div key={folder.id}>
+      <button
+        type="button"
+        className="folder-picker-row"
+        style={{ paddingLeft: 10 + depth * 18 }}
+        onClick={() => {
+          if (movePickerProjectId) moveProject(movePickerProjectId, folder.id);
+          setMovePickerProjectId(null);
+        }}
+      >
+        <Folder size={15} />
+        <span>{folder.name}</span>
+        <span className="muted-text text-xs">depth {depth + 1}</span>
+      </button>
+      {folderChildren(folder.id).map((child) => renderMovePickerNode(child, depth + 1))}
+    </div>
+  );
+
   return (
     <div className="library-shell">
       <header className="topbar">
         <div className="topbar-left">
           <div className="brand-mark brand-mark-sm" aria-hidden="true">
-            <BookOpen size={18} />
+            <span className="brand-mark-letter">a.</span>
           </div>
-          <span className="topbar-brand">Agrasandhani</span>
+          <span className="topbar-brand brand-wordmark">Agrasandhani</span>
           <span
             className="sync-pill hide-xs"
             title={
@@ -229,7 +687,17 @@ export const LibraryScreen: React.FC = () => {
         <div className="topbar-right">
           <button
             type="button"
-            className="icon-btn"
+            className="btn btn-secondary btn-sm"
+            onClick={startNewFolderDraft}
+            title="New folder"
+            aria-label="New folder"
+          >
+            <FolderPlus size={15} />
+            <span className="hide-xs">New Folder</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
             onClick={() => {
               setEditingProject(null);
               setProjectTitle('');
@@ -239,7 +707,8 @@ export const LibraryScreen: React.FC = () => {
             title="New project"
             aria-label="New project"
           >
-            <FolderPlus size={18} />
+            <Plus size={15} />
+            <span className="hide-xs">New Project</span>
           </button>
 
           <button
@@ -288,17 +757,24 @@ export const LibraryScreen: React.FC = () => {
             <CircleHelp size={18} />
           </button>
 
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setHelpTourOpen(true)}
+            title="Help: guided tour of the home screen"
+            aria-label="Help: guided tour of the home screen"
+          >
+            <GraduationCap size={18} />
+          </button>
+
           <ThemeSwitcher />
 
           <button
             type="button"
             className="icon-btn"
-            onClick={() => {
-              setProfileName(user?.name ?? '');
-              setShowSettingsModal(true);
-            }}
-            title="Account settings"
-            aria-label="Account settings"
+            onClick={() => setSettingsOpen(true)}
+            title="Settings"
+            aria-label="Open settings"
           >
             <Settings size={18} />
           </button>
@@ -347,30 +823,9 @@ export const LibraryScreen: React.FC = () => {
           </button>
 
           <span
-            style={{
-              width: '70%',
-              height: 1,
-              background: 'var(--border)',
-              margin: '2px 0',
-            }}
+            style={{ width: '70%', height: 1, background: 'var(--border)', margin: '2px 0' }}
             aria-hidden="true"
           />
-
-          <button
-            type="button"
-            className="rail-action-btn"
-            onClick={() => {
-              setEditingProject(null);
-              setProjectTitle('');
-              setProjectDescription('');
-              setShowProjectModal(true);
-            }}
-          >
-            <div className="rail-icon-box">
-              <Plus size={20} />
-            </div>
-            <span>New Project</span>
-          </button>
 
           <button
             type="button"
@@ -392,6 +847,17 @@ export const LibraryScreen: React.FC = () => {
               <Archive size={20} />
             </div>
             <span>{showArchived ? 'Active' : 'Archived'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="rail-action-btn"
+            onClick={() => setCourtCasesOpenSignal((prev) => prev + 1)}
+          >
+            <div className="rail-icon-box">
+              <Gavel size={20} />
+            </div>
+            <span>Court Cases</span>
           </button>
         </aside>
 
@@ -417,10 +883,7 @@ export const LibraryScreen: React.FC = () => {
                 ) {
                   const text = await file.text();
                   const imported = await importProjectPackage(text);
-                  setBanner({
-                    type: 'info',
-                    message: `Imported shared project "${imported.title}".`,
-                  });
+                  setImportSuccess({ id: imported.id, title: imported.title });
                 } else {
                   const target =
                     projects[0] ??
@@ -460,19 +923,54 @@ export const LibraryScreen: React.FC = () => {
           />
 
           <div className="library-subbar">
-            <div className="library-breadcrumb">
-              <button
-                type="button"
-                className={`crumb-btn ${showArchived ? '' : 'active'}`}
-                onClick={() => setShowArchived(false)}
-              >
-                <FolderOpen size={15} />
-                <span>Home</span>
-              </button>
-              <span className="muted-text">/</span>
-              <span className="crumb-current">
-                {showArchived ? 'Archived Projects' : 'All Projects'}
-              </span>
+            <div className="library-breadcrumb" ref={breadcrumbRef}>
+                            {!activeFolderId && !showArchived ? (
+                <span className="crumb-current">
+                  <FolderOpen size={15} />
+                  <span>Home</span>
+                </span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="crumb-btn"
+                    onClick={() => {
+                      setShowArchived(false);
+                      selectFolder(null);
+                    }}
+                  >
+                    <FolderOpen size={15} />
+                    <span>Home</span>
+                  </button>
+                  {activeFolderId && folderById.has(activeFolderId) ? (
+                    <>
+                      {folderPath(activeFolderId).map((seg, i, arr) => (
+                        <React.Fragment key={seg.id}>
+                          <span className="muted-text">/</span>
+                          {i < arr.length - 1 ? (
+                            <button
+                              type="button"
+                              className="crumb-btn"
+                              onClick={() => selectFolder(seg.id)}
+                            >
+                              {seg.name}
+                            </button>
+                          ) : (
+                            <span className="crumb-current">{seg.name}</span>
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </>
+                  ) : (
+                    <>
+                      <span className="muted-text">/</span>
+                      <span className="crumb-current">
+                        {showArchived ? 'Archived Projects' : 'Home'}
+                      </span>
+                    </>
+                  )}
+                </>
+              )}
             </div>
 
             <div className="library-sort-group">
@@ -514,6 +1012,7 @@ export const LibraryScreen: React.FC = () => {
               </div>
             </div>
           )}
+
 
           {showOnboarding && (
             <section className="onboarding-card" aria-label="Quick start guide">
@@ -593,7 +1092,14 @@ export const LibraryScreen: React.FC = () => {
                     <span className="badge badge-blue">{hit.kind}</span>
                     <strong>{hit.title}</strong>
                     <span className="muted-text text-xs">
-                      {hit.projectTitle} — {hit.snippet}
+                      {hit.projectTitle}
+                      {(() => {
+                        const fid = projects.find((p) => p.id === hit.projectId)?.folderId;
+                        return fid && folderById.has(fid)
+                          ? ` · ${folderPath(fid).map((s) => s.name).join(' / ')}`
+                          : '';
+                      })()}{' '}
+                      — {hit.snippet}
                     </span>
                   </button>
                 ))}
@@ -621,7 +1127,7 @@ export const LibraryScreen: React.FC = () => {
                 Retry
               </button>
             </div>
-          ) : filteredProjects.length === 0 ? (
+          ) : filteredProjects.length === 0 && visibleFolders.length === 0 && !draftHere ? (
             <div className="empty-state">
               <FolderPlus size={38} className="empty-icon" />
               <h2>
@@ -629,7 +1135,9 @@ export const LibraryScreen: React.FC = () => {
                   ? 'No archived projects'
                   : searchQuery
                     ? 'No matching projects'
-                    : 'No research projects yet'}
+                    : activeFolderId
+                      ? 'This folder is empty'
+                      : 'No research projects yet'}
               </h2>
               <p className="muted-text">
                 {showArchived
@@ -662,8 +1170,19 @@ export const LibraryScreen: React.FC = () => {
             </div>
           ) : viewMode === 'grid' ? (
             <div className="project-tiles-grid">
+              {activeFolderId && folderById.has(activeFolderId) && renderUpTile()}
+              {visibleFolders.map((f) => renderFolderTile(f))}
+              {draftHere && renderFolderDraftTile()}
               {filteredProjects.map((proj) => (
-                <article key={proj.id} className="project-tile">
+                <article
+                  key={proj.id}
+                  className="project-tile"
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/agrasandhani-project', proj.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                >
                   <div
                     className="project-tile-preview"
                     onClick={() => openProject(proj.id)}
@@ -677,20 +1196,22 @@ export const LibraryScreen: React.FC = () => {
                     tabIndex={0}
                     aria-label={`Open ${proj.title}`}
                   >
-                    <div className="tile-mini-doc">
-                      <div className="mini-line w-80" />
-                      <div className="mini-line w-60" />
-                      <div className="mini-hl" />
-                      <div className="mini-line w-90" />
-                      <div className="mini-line w-40" />
+                    <div className="tile-spaces" aria-hidden="true">
+                      <div className="tile-space tile-pdf-space">
+                        <div className="mini-line w-80" />
+                        <div className="mini-line w-60" />
+                        <div className="tile-mark-hl w-90" />
+                        <div className="mini-line w-70" />
+                        <div className="tile-mark-ink ink-blue w-40" />
+                      </div>
+                      <div className="tile-space tile-notes-space">
+                        <div className="mini-line w-70" />
+                        <div className="tile-mark-ink ink-red w-50" />
+                        <div className="mini-line w-90" />
+                        <div className="tile-mark-ink ink-green w-60" />
+                        <div className="mini-line w-40" />
+                      </div>
                     </div>
-                    <div className="tile-mini-ws">
-                      <div className="mini-card mini-card-blue" />
-                      <div className="mini-card mini-card-yellow" />
-                    </div>
-                    {proj.isSample && (
-                      <span className="tile-sample-badge">Example</span>
-                    )}
                   </div>
 
                   <div className="project-tile-info">
@@ -758,6 +1279,15 @@ export const LibraryScreen: React.FC = () => {
                       <button
                         type="button"
                         className="icon-btn"
+                        onClick={() => setMovePickerProjectId(proj.id)}
+                        title="Move to folder"
+                        aria-label={`Move ${proj.title} to folder`}
+                      >
+                        <MoveRight size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
                         onClick={() => toggleArchiveProject(proj.id)}
                         title={proj.isArchived ? 'Unarchive' : 'Archive'}
                         aria-label="Archive"
@@ -768,18 +1298,28 @@ export const LibraryScreen: React.FC = () => {
                         type="button"
                         className="icon-btn text-danger"
                         onClick={() => {
-                          if (
-                            window.confirm(
-                              `Delete "${proj.title}" and all its documents and notes?`
-                            )
-                          ) {
+                          if (confirmDeleteProjectId === proj.id) {
+                            setConfirmDeleteProjectId(null);
                             void deleteProject(proj.id);
+                          } else {
+                            setConfirmDeleteProjectId(proj.id);
                           }
                         }}
-                        title="Delete"
-                        aria-label="Delete"
+                        title={
+                          confirmDeleteProjectId === proj.id
+                            ? 'Confirm delete project and all its documents and notes'
+                            : 'Delete'
+                        }
+                        aria-label={
+                          confirmDeleteProjectId === proj.id
+                            ? 'Confirm delete project'
+                            : 'Delete'
+                        }
                       >
                         <Trash2 size={13} />
+                        {confirmDeleteProjectId === proj.id && (
+                          <span>Confirm</span>
+                        )}
                       </button>
                     </div>
                   </div>
@@ -788,8 +1328,19 @@ export const LibraryScreen: React.FC = () => {
             </div>
           ) : (
             <div className="project-list-rows">
+              {activeFolderId && folderById.has(activeFolderId) && renderUpRow()}
+              {visibleFolders.map((f) => renderFolderRow(f))}
+              {draftHere && renderFolderDraftListRow()}
               {filteredProjects.map((proj) => (
-                <div key={proj.id} className="project-list-row">
+                <div
+                  key={proj.id}
+                  className="project-list-row"
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/agrasandhani-project', proj.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                >
                   <button
                     type="button"
                     className="project-list-main"
@@ -797,15 +1348,24 @@ export const LibraryScreen: React.FC = () => {
                   >
                     <FileText size={17} className="text-accent" />
                     <span className="font-semibold">{proj.title}</span>
-                    {proj.isSample && (
-                      <span className="badge badge-blue">Example</span>
-                    )}
                     <span className="muted-text text-xs">
                       {proj.documentCount} docs ·{' '}
                       {formatRelativeTime(proj.lastOpenedAt)}
+                      {proj.folderId && folderById.has(proj.folderId)
+                        ? ` · ${folderPath(proj.folderId).map((s) => s.name).join(' / ')}`
+                        : ''}
                     </span>
                   </button>
                   <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setMovePickerProjectId(proj.id)}
+                      title="Move to folder"
+                      aria-label={`Move ${proj.title} to folder`}
+                    >
+                      <MoveRight size={14} />
+                    </button>
                     <button
                       type="button"
                       className="icon-btn"
@@ -827,13 +1387,28 @@ export const LibraryScreen: React.FC = () => {
                       type="button"
                       className="icon-btn text-danger"
                       onClick={() => {
-                        if (window.confirm(`Delete "${proj.title}"?`)) {
+                        if (confirmDeleteProjectId === proj.id) {
+                          setConfirmDeleteProjectId(null);
                           void deleteProject(proj.id);
+                        } else {
+                          setConfirmDeleteProjectId(proj.id);
                         }
                       }}
-                      title="Delete"
+                      title={
+                        confirmDeleteProjectId === proj.id
+                          ? 'Confirm delete project'
+                          : 'Delete'
+                      }
+                      aria-label={
+                        confirmDeleteProjectId === proj.id
+                          ? 'Confirm delete project'
+                          : 'Delete'
+                      }
                     >
                       <Trash2 size={14} />
+                      {confirmDeleteProjectId === proj.id && (
+                        <span>Confirm</span>
+                      )}
                     </button>
                   </div>
                 </div>
@@ -903,82 +1478,90 @@ export const LibraryScreen: React.FC = () => {
         </div>
       )}
 
-      {showSettingsModal && user && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
-          <div className="modal-card">
+
+      {movePickerProjectId && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setMovePickerProjectId(null)}>
+          <div className="modal-card folder-picker-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>Account Settings</h2>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setShowSettingsModal(false)}
-                aria-label="Close"
-              >
+              <h2>Move project to folder</h2>
+              <button type="button" className="icon-btn" onClick={() => setMovePickerProjectId(null)} aria-label="Close move picker">
                 <X size={18} />
               </button>
             </div>
-            <div className="modal-form">
-              <label className="field-label">
-                <span>Display name</span>
-                <input
-                  type="text"
-                  value={profileName}
-                  onChange={(e) => setProfileName(e.target.value)}
-                />
-              </label>
-              <label className="field-label">
-                <span>Reading mode theme</span>
-                <select
-                  value={user.settings.theme}
-                  onChange={(e) =>
-                    updateProfileAndSettings({
-                      settings: { theme: e.target.value as ThemeMode },
-                    })
-                  }
-                >
-                  {READING_MODES.map((mode) => (
-                    <option key={mode.id} value={mode.id}>
-                      {mode.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field-label">
-                <span>Default highlight color</span>
-                <select
-                  value={user.settings.defaultHighlightColor}
-                  onChange={(e) =>
-                    updateProfileAndSettings({
-                      settings: {
-                        defaultHighlightColor: e.target.value as HighlightColor,
-                      },
-                    })
-                  }
-                >
-                  <option value="yellow">Yellow</option>
-                  <option value="blue">Blue</option>
-                  <option value="green">Green</option>
-                  <option value="pink">Pink</option>
-                </select>
-              </label>
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    updateProfileAndSettings({
-                      name: profileName.trim() || user.name,
-                    });
-                    setShowSettingsModal(false);
-                  }}
-                >
-                  Done
-                </button>
-              </div>
+            <div className="folder-picker-list">
+              <button
+                type="button"
+                className="folder-picker-row"
+                onClick={() => {
+                  moveProject(movePickerProjectId, null);
+                  setMovePickerProjectId(null);
+                }}
+              >
+                <FolderOpen size={15} />
+                <span>Home (root)</span>
+                <span className="muted-text text-xs">depth 0</span>
+              </button>
+              {folderChildren(null).map((f) => renderMovePickerNode(f, 0))}
+              {folders.length === 0 && (
+                <p className="muted-text text-xs">No folders yet — create one with New Folder.</p>
+              )}
             </div>
           </div>
         </div>
       )}
+
+      {confirmDeleteFolderId && folderById.has(confirmDeleteFolderId) && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setConfirmDeleteFolderId(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>Delete folder?</h2>
+              <button type="button" className="icon-btn" onClick={() => setConfirmDeleteFolderId(null)} aria-label="Close delete folder confirmation">
+                <X size={18} />
+              </button>
+            </div>
+            <p className="muted-text text-sm">
+              “{folderById.get(confirmDeleteFolderId)?.name}” will be removed. Its{' '}
+              {folderProjectCount(confirmDeleteFolderId)} project(s) and subfolders move up to{' '}
+              {folderById.get(confirmDeleteFolderId)?.parentId
+                ? `“${folderById.get(folderById.get(confirmDeleteFolderId)!.parentId!)?.name}”`
+                : 'Home'}
+              . Nothing is deleted.
+            </p>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-secondary" onClick={() => setConfirmDeleteFolderId(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  const target = folderById.get(confirmDeleteFolderId);
+                  const wasActive =
+                    activeFolderId === confirmDeleteFolderId ||
+                    (activeFolderId ? folderPath(activeFolderId).some((s) => s.id === confirmDeleteFolderId) : false);
+                  deleteFolder(confirmDeleteFolderId);
+                  if (wasActive) selectFolder(target?.parentId ?? null);
+                  setConfirmDeleteFolderId(null);
+                }}
+              >
+                Move contents up &amp; delete folder
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <CasesPanel
+        hideLauncher
+        homeMode
+        openSignal={courtCasesOpenSignal}
+      />
+
+      <GuidedTour
+        open={helpTourOpen}
+        steps={HOME_TOUR_STEPS}
+        onClose={() => setHelpTourOpen(false)}
+      />
     </div>
   );
 };

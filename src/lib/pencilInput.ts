@@ -110,6 +110,83 @@ export function shouldIgnoreTouchForPencil(
   return defaultTracker.shouldIgnoreTouch(e, pencilOnly, recentGraceMs);
 }
 
+export interface PencilTapSample {
+  pointerId: number;
+  x: number;
+  y: number;
+  now: number;
+}
+
+export interface PencilDoubleTapDetector {
+  /** Returns true when this pen-down completes a double tap (consume the stroke). */
+  onDown: (sample: PencilTapSample) => boolean;
+  onUp: (sample: PencilTapSample) => void;
+  reset: () => void;
+}
+
+/**
+ * Detects an Apple Pencil double-tap (the gesture native drawing apps use to
+ * switch Pen <-> Eraser): two tap-like contacts — short duration, minimal
+ * movement — close together in time and space. WebKit exposes no barrel
+ * double-tap event, so apps emulate it from pen pointerdown/up pairs.
+ * A stroke that draws does not prime the detector.
+ */
+export function createPencilDoubleTapDetector(options?: {
+  windowMs?: number;
+  maxTapDurationMs?: number;
+  maxTapMovePx?: number;
+  maxDoubleTapDistancePx?: number;
+}): PencilDoubleTapDetector {
+  const windowMs = options?.windowMs ?? 450;
+  const maxTapDurationMs = options?.maxTapDurationMs ?? 300;
+  const maxTapMovePx = options?.maxTapMovePx ?? 12;
+  const maxDoubleTapDistancePx = options?.maxDoubleTapDistancePx ?? 40;
+
+  let pendingDown: PencilTapSample | null = null;
+  let lastTapDown: PencilTapSample | null = null;
+  let consumedPointerId: number | null = null;
+
+  const distance = (a: PencilTapSample, b: PencilTapSample) =>
+    Math.hypot(a.x - b.x, a.y - b.y);
+
+  return {
+    onDown(sample) {
+      if (
+        lastTapDown &&
+        sample.now - lastTapDown.now <= windowMs &&
+        distance(sample, lastTapDown) <= maxDoubleTapDistancePx
+      ) {
+        lastTapDown = null;
+        pendingDown = null;
+        consumedPointerId = sample.pointerId;
+        return true;
+      }
+      pendingDown = sample;
+      return false;
+    },
+    onUp(sample) {
+      if (consumedPointerId === sample.pointerId) {
+        consumedPointerId = null;
+        return;
+      }
+      if (!pendingDown || pendingDown.pointerId !== sample.pointerId) return;
+      const down = pendingDown;
+      pendingDown = null;
+      const duration = sample.now - down.now;
+      if (duration <= maxTapDurationMs && distance(sample, down) <= maxTapMovePx) {
+        lastTapDown = down;
+      } else {
+        lastTapDown = null;
+      }
+    },
+    reset() {
+      pendingDown = null;
+      lastTapDown = null;
+      consumedPointerId = null;
+    },
+  };
+}
+
 /**
  * Prevent iPadOS WKWebView from delaying or cancelling Apple Pencil / touch drawing
  * on this specific pane using `targetTouches` (ignoring sibling workspace touches).
@@ -233,4 +310,17 @@ export function drawSmoothInkStroke(
     prevMidY = endY;
   }
   ctx.restore();
+}
+
+/**
+ * FingerDraw (LiquidText parity): when enabled, touch input is treated as
+ * a stylus, overriding pencil-only mode. Palms are still rejected by the
+ * size heuristic in `isLikelyPalmTouch` / `shouldIgnoreTouch` callers.
+ */
+export function effectivePencilOnly(pencilOnly: boolean, fingerDraw: boolean): boolean {
+  return pencilOnly && !fingerDraw;
+}
+
+export function touchActsAsPen(pointerType: string, fingerDraw: boolean): boolean {
+  return fingerDraw && pointerType === 'touch';
 }

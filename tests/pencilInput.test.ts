@@ -201,6 +201,155 @@ describe('Apple Pencil & Palm Rejection Input', () => {
     expect(onFinishInkStroke.mock.calls[0][1].points.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('pencil-links an annotation on one PDF page to another page', () => {
+    const fakePdfDoc = {
+      getPage: async () => ({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 612 * scale,
+          height: 792 * scale,
+        }),
+        render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
+        getTextContent: async () => ({ items: [] }),
+      }),
+    } as never;
+
+    const annotation = {
+      id: 'ann_1',
+      documentId: 'doc_1',
+      pageNumber: 1,
+      selectedText: 'linked words',
+      annotationType: 'highlight',
+      color: 'blue',
+      comment: '',
+      position: { rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.05 }] },
+      authorId: 'u1',
+      authorName: 'Tester',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    let pending: unknown = null;
+    const onEndpointTap = vi.fn((endpoint: unknown) => {
+      if (!pending) {
+        pending = endpoint;
+        return null;
+      }
+      const link = { id: 'link_1', source: pending, target: endpoint };
+      pending = null;
+      return link;
+    });
+
+    const baseProps = {
+      pdfDoc: fakePdfDoc,
+      documentId: 'doc_1',
+      scale: 1,
+      referenceWidth: 612,
+      selectedAnnotationId: null,
+      searchQuery: '',
+      isSearchActivePage: false,
+      pulsingAnnotationId: null,
+      activeTool: 'text-select',
+      activeStrokeColor: '#171717',
+      activeStrokeWidth: 3,
+      activeColorId: 'blue',
+      pageText: '',
+      isScannedDoc: false,
+      totalPages: 2,
+      pencilOnly: false,
+      markupMode: 'popover',
+      capturedArea: null,
+      captureShapeMode: 'rect',
+      onChangeCapturedArea: () => {},
+      onCreateCapturedArea: () => {},
+      onSendCapturedArea: () => {},
+      onFinishInkStroke: () => {},
+      onFinishShape: () => {},
+      onPlaceTextNote: () => {},
+      onSelectAnnotation: () => {},
+      onMoveAnnotation: () => {},
+      onEraseAnnotation: () => {},
+      onSelectText: () => {},
+      registerPageRef: () => {},
+      spaceLinks: [],
+      magicPencilActive: true,
+      pendingLinkSource: null,
+      linkColor: '#2563eb',
+      onEndpointTap,
+      onCancelPendingLink: () => {},
+      onUpdateSpaceLink: () => {},
+    } as never;
+
+    const { container } = render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(PdfPageView, {
+          ...(baseProps as object),
+          pageNumber: 1,
+          annotations: [annotation],
+        } as never),
+        React.createElement(PdfPageView, {
+          ...(baseProps as object),
+          pageNumber: 2,
+          annotations: [],
+        } as never)
+      )
+    );
+
+    const pageRect = () =>
+      ({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        width: 1000,
+        height: 1000,
+        right: 1000,
+        bottom: 1000,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const pages = container.querySelectorAll<HTMLElement>('.pdf-page-container');
+    pages.forEach((el) => {
+      el.getBoundingClientRect = pageRect;
+    });
+
+    const pen = (el: HTMLElement, type: string, x: number, y: number) => {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+      });
+      Object.defineProperties(ev, {
+        pointerId: { value: 11 },
+        pointerType: { value: 'pen' },
+        pressure: { value: 0.5 },
+        width: { value: 1 },
+        height: { value: 1 },
+      });
+      fireEvent(el, ev);
+    };
+
+    // Tap the annotation on page 1 to arm it as the link source…
+    pen(pages[0], 'pointerdown', 200, 220);
+    pen(pages[0], 'pointerup', 200, 220);
+    expect(onEndpointTap).toHaveBeenCalledTimes(1);
+    expect(onEndpointTap.mock.calls[0][0]).toMatchObject({
+      kind: 'pdf-annotation',
+      id: 'ann_1',
+      pageNumber: 1,
+    });
+
+    // …then tap page 2 to complete the page-to-page link.
+    pen(pages[1], 'pointerdown', 500, 500);
+    pen(pages[1], 'pointerup', 500, 500);
+    expect(onEndpointTap.mock.calls[1][0]).toMatchObject({
+      kind: 'pdf-page',
+      documentId: 'doc_1',
+      pageNumber: 2,
+    });
+  });
+
   it('commits dense multi-reversal handwriting strokes without self-erasing prior ink', () => {
     const onFinishInkStroke = vi.fn();
     const onEraseAnnotation = vi.fn();

@@ -1,4 +1,6 @@
 import type {
+  Folder,
+  HighlightColor,
   Project,
   ProjectDocument,
   StoredUserRecord,
@@ -7,21 +9,62 @@ import type {
   WorkspaceData,
 } from '../types/agrasandhani';
 import { buildTextPdfBytes, SAMPLE_DOCS } from './sampleData';
+import { CANVAS_CENTER } from './canvasSize';
+import { refreshSpaceLinkStatuses } from './links';
 
 export const DB_NAME = 'agrasandhani_db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 export const PDF_STORE = 'pdf_files';
+export const ACT_PACKS_STORE = 'act_packs';
 export const USERS_KEY = 'agrasandhani_users_v2';
 export const SESSION_KEY = 'agrasandhani_session_v2';
 export const PROJECTS_KEY = 'agrasandhani_projects_v2';
+export const FOLDERS_KEY = 'agrasandhani_folders_v2';
 export const WS_PREFIX = 'agrasandhani_ws_v2_';
+export const WS_JOURNAL_PREFIX = 'agrasandhani_ws_journal_v2_';
+export const WS_SAVEDAT_PREFIX = 'agrasandhani_ws_savedat_v2_';
 export const LAYOUT_PREFIX = 'agrasandhani_layout_v2_';
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   theme: 'light',
   defaultHighlightColor: 'yellow',
   onboardingCompleted: false,
+  displayName: 'Agrasandhani',
+  uiTextSize: 'm',
+  documentFont: '"Source Serif 4", Georgia, serif',
+  defaultRightTab: 'workspace',
+  defaultSplitPercent: 42,
+  defaultCanvasZoom: 1,
+  embedProvenance: true,
+  provenanceIdMode: 'hash',
+  handedness: 'right',
+  reduceMotion: false,
+  pencilOnlyDefault: false,
+  fingerDraw: false,
+  courtApiBaseUrl: '',
+  courtApiKey: '',
+  hiddenTools: [],
 };
+
+/** Merge a (possibly legacy/partial) stored settings object over defaults. */
+export function withDefaultSettings(
+  settings?:
+    | (Partial<Omit<UserSettings, 'defaultHighlightColor'>> & {
+        defaultHighlightColor?: string;
+      })
+    | null
+): UserSettings {
+  const merged = { ...DEFAULT_USER_SETTINGS, ...(settings ?? {}) };
+  // Legacy stored settings may hold retired values (e.g. old highlight
+  // colour names); fall back to the default instead of trusting them.
+  const validHighlights: HighlightColor[] = ['yellow', 'blue', 'green', 'pink'];
+  const highlight = validHighlights.includes(
+    merged.defaultHighlightColor as HighlightColor
+  )
+    ? (merged.defaultHighlightColor as HighlightColor)
+    : DEFAULT_USER_SETTINGS.defaultHighlightColor;
+  return { ...merged, defaultHighlightColor: highlight };
+}
 
 export function isCloudSyncConfigured(): boolean {
   return false;
@@ -55,6 +98,9 @@ export function openPdfDatabase(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(PDF_STORE)) {
         db.createObjectStore(PDF_STORE);
+      }
+      if (!db.objectStoreNames.contains(ACT_PACKS_STORE)) {
+        db.createObjectStore(ACT_PACKS_STORE);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -132,6 +178,29 @@ export function saveSessionUser(user: User | null): void {
   }
 }
 
+export function loadAllFolders(): Folder[] {
+  try {
+    const raw = localStorage.getItem(FOLDERS_KEY);
+    return raw ? (JSON.parse(raw) as Folder[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveAllFolders(folders: Folder[]): void {
+  try {
+    localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders));
+  } catch {
+    // Ignore storage errors (quota/private mode)
+  }
+}
+
+export function loadUserFolders(userId: string): Folder[] {
+  return loadAllFolders()
+    .filter((f) => f.ownerId === userId)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function loadUserProjects(userId: string): Project[] {
   try {
     const raw = localStorage.getItem(PROJECTS_KEY);
@@ -168,23 +237,131 @@ export function removeProjectRecord(projectId: string): void {
     JSON.stringify(all.filter((p) => p.id !== projectId))
   );
   localStorage.removeItem(`${WS_PREFIX}${projectId}`);
+  localStorage.removeItem(`${WS_JOURNAL_PREFIX}${projectId}`);
+  localStorage.removeItem(`${WS_SAVEDAT_PREFIX}${projectId}`);
+}
+
+export interface WorkspaceJournalEntry {
+  savedAt: number;
+  workspace: WorkspaceData;
+}
+
+/**
+ * Crash-safe autosave journal: every edit is mirrored synchronously to
+ * localStorage (throttled by the caller) so a sudden app kill, crash,
+ * battery death, or OS termination between debounced main saves loses
+ * nothing. localStorage writes are synchronous and durable at OS level
+ * on web, iOS WKWebView, and Android WebView alike.
+ */
+export function writeWorkspaceJournal(
+  workspace: WorkspaceData,
+  savedAt: number = Date.now()
+): void {
+  try {
+    const entry: WorkspaceJournalEntry = { savedAt, workspace };
+    localStorage.setItem(
+      `${WS_JOURNAL_PREFIX}${workspace.project.id}`,
+      JSON.stringify(entry)
+    );
+  } catch {
+    // Quota exceeded or storage unavailable: the debounced main save
+    // remains the fallback, so journal failure must never break saves.
+  }
+}
+
+export function readWorkspaceJournal(
+  projectId: string
+): WorkspaceJournalEntry | null {
+  try {
+    const raw = localStorage.getItem(`${WS_JOURNAL_PREFIX}${projectId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as WorkspaceJournalEntry;
+    if (!parsed?.workspace?.project?.id || parsed.workspace.project.id !== projectId) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearWorkspaceJournal(projectId: string): void {
+  try {
+    localStorage.removeItem(`${WS_JOURNAL_PREFIX}${projectId}`);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function loadWorkspaceData(projectId: string): WorkspaceData | null {
   try {
     const raw = localStorage.getItem(`${WS_PREFIX}${projectId}`);
-    return raw ? (JSON.parse(raw) as WorkspaceData) : null;
+    const main = raw ? (JSON.parse(raw) as WorkspaceData) : null;
+    const journal = readWorkspaceJournal(projectId);
+    let ws = main;
+    if (journal) {
+      const mainSavedAt = Number(
+        localStorage.getItem(`${WS_SAVEDAT_PREFIX}${projectId}`) ?? 0
+      );
+      // A journal newer than the last flushed main save means the app
+      // was closed/killed inside the debounce window: recover it.
+      if (!main || journal.savedAt > mainSavedAt) {
+        ws = journal.workspace;
+      }
+    }
+    if (ws) {
+      ws.links = refreshSpaceLinkStatuses(
+        Array.isArray(ws.links) ? ws.links : [],
+        ws
+      );
+    }
+    if (ws && !ws.canvasInfiniteV1 && (!Array.isArray(ws.excerpts) || !Array.isArray(ws.ideas))) {
+      ws.excerpts = Array.isArray(ws.excerpts) ? ws.excerpts : [];
+      ws.ideas = Array.isArray(ws.ideas) ? ws.ideas : [];
+      ws.canvasInfiniteV1 = true;
+    }
+    if (ws && !ws.canvasInfiniteV1) {
+      // Infinite-canvas migration (one-time): shift existing cards to the
+      // centre of the 12,000x12,000 stage so every direction has room.
+      ws.excerpts = ws.excerpts.map((c) => ({
+        ...c,
+        canvasX: c.canvasX + CANVAS_CENTER,
+        canvasY: c.canvasY + CANVAS_CENTER,
+      }));
+      ws.ideas = ws.ideas.map((c) => ({
+        ...c,
+        canvasX: c.canvasX + CANVAS_CENTER,
+        canvasY: c.canvasY + CANVAS_CENTER,
+      }));
+      ws.canvasInfiniteV1 = true;
+      try {
+        saveWorkspaceData(ws);
+      } catch {
+        // Persisted on next autosave either way.
+      }
+    }
+    return ws;
   } catch {
     return null;
   }
 }
 
 export function saveWorkspaceData(workspace: WorkspaceData): void {
+  const savedAt = Date.now();
   localStorage.setItem(
     `${WS_PREFIX}${workspace.project.id}`,
     JSON.stringify(workspace)
   );
+  try {
+    localStorage.setItem(
+      `${WS_SAVEDAT_PREFIX}${workspace.project.id}`,
+      String(savedAt)
+    );
+  } catch {
+    // Ignore storage errors
+  }
   upsertProjectSummary(workspace.project);
+  writeWorkspaceJournal(workspace, savedAt);
 }
 
 export async function ensureUserProjectsSeeded(
@@ -341,6 +518,7 @@ export async function ensureUserProjectsSeeded(
       },
     ],
     comments: [],
+    links: [],
   };
 
   saveWorkspaceData(workspace);

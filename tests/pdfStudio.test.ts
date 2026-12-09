@@ -6,6 +6,7 @@ import {
   createPdfFromText,
   extractPdfPages,
   mergePdfDocuments,
+  moveItemInOrder,
   organizePdfPages,
   watermarkPdf,
 } from '../src/lib/pdfStudio';
@@ -14,6 +15,21 @@ import {
   loadPdfBytes,
   loadWorkspaceData,
 } from '../src/lib/storage';
+
+describe('moveItemInOrder (merge queue reorder)', () => {
+  it('moves an item up and down by swapping with its neighbour', () => {
+    expect(moveItemInOrder(['a', 'b', 'c'], 1, -1)).toEqual(['b', 'a', 'c']);
+    expect(moveItemInOrder(['a', 'b', 'c'], 1, 1)).toEqual(['a', 'c', 'b']);
+  });
+
+  it('clamps at both ends without mutating the input', () => {
+    const items = ['a', 'b'];
+    expect(moveItemInOrder(items, 0, -1)).toEqual(['a', 'b']);
+    expect(moveItemInOrder(items, 1, 1)).toEqual(['a', 'b']);
+    expect(moveItemInOrder(items, 5, 1)).toEqual(['a', 'b']);
+    expect(items).toEqual(['a', 'b']);
+  });
+});
 
 describe('Agrasandhani Sample Data & PDF Studio', () => {
   it('generates valid multi-page sample PDFs matching Agrasandhani defaults', async () => {

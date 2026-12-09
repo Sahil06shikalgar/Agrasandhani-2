@@ -5,15 +5,16 @@ import {
   Columns2,
   Download,
   FilePlus,
+  FileText,
   Layers,
   RotateCw,
   Scissors,
   Shield,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../../context/WorkspaceContext';
+import { useAuth } from '../../context/AuthContext';
 import { exportBinaryFile, exportTextFile } from '../../lib/nativeExport';
 import {
   bakeAnnotationsAndRedactions,
@@ -21,10 +22,12 @@ import {
   extractPdfPages,
   extractPdfSentences,
   mergePdfDocuments,
+  moveItemInOrder,
   organizePdfPages,
   watermarkPdf,
 } from '../../lib/pdfStudio';
 import { loadPdfBytes } from '../../lib/storage';
+import { SuccessPage } from '../common/StatusPages';
 import type { PageOrderEdit, StudioTab } from '../../types/agrasandhani';
 
 export interface PdfStudioModalProps {
@@ -38,7 +41,9 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
   initialTab = 'pages',
   inlineMode = false,
 }) => {
-  const { activeWorkspace, activeDocumentId, importPdfToProject } = useWorkspace();
+  const { activeWorkspace, activeDocumentId, importPdfToProject, setActiveDocumentId } =
+    useWorkspace();
+  const { user: authUser, settings: appSettings } = useAuth();
 
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -57,6 +62,10 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
   const [mergeDocIds, setMergeDocIds] = useState<string[]>(() =>
     docs.slice(0, 2).map((d) => d.id)
   );
+  const [mergeSuccess, setMergeSuccess] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
   const [compareLeftId, setCompareLeftId] = useState<string>(docs[0]?.id ?? '');
   const [compareRightId, setCompareRightId] = useState<string>(
     docs[1]?.id ?? docs[0]?.id ?? ''
@@ -181,14 +190,15 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
       const file = new File([merged.slice()], 'Merged_Document.pdf', {
         type: 'application/pdf',
       });
-      await importPdfToProject(
+      const imported = await importPdfToProject(
         activeWorkspace.project.id,
         file,
         `Merged (${mergeDocIds.length} docs)`
       );
-      setStatusMessage(
-        `Merged ${mergeDocIds.length} PDFs into a new project document.`
-      );
+      setMergeSuccess({
+        id: imported.id,
+        title: `Merged (${mergeDocIds.length} docs)`,
+      });
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Merge failed.');
     } finally {
@@ -302,7 +312,17 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
     setStatusMessage(null);
     try {
       const title = createTitle.trim() || 'Untitled PDF';
-      const bytes = await createPdfFromText(title, createBody);
+      let bytes = await createPdfFromText(title, createBody);
+      if (appSettings.embedProvenance && authUser) {
+        const { buildProvenanceBlock, applyProvenanceToPdfBytes } =
+          await import('../../lib/provenance');
+        const block = buildProvenanceBlock({
+          user: authUser,
+          mode: appSettings.provenanceIdMode ?? 'hash',
+          appName: appSettings.displayName,
+        }, { title, kind: 'created-pdf' });
+        bytes = await applyProvenanceToPdfBytes(bytes, block).catch(() => bytes);
+      }
       const filename = `${title.replace(/[^a-z0-9]/gi, '_')}.pdf`;
       if (addToProject) {
         const file = new File([bytes.slice()], filename, {
@@ -425,7 +445,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
                 className={`pdf-suggest-chip ${tab === 'summary' ? 'active' : ''}`}
                 onClick={() => setTab('summary')}
               >
-                <Sparkles size={13} />
+                <FileText size={13} />
                 <span>Summarize PDF</span>
               </button>
               <button
@@ -732,6 +752,21 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
 
       {tab === 'merge' && (
         <div className="modal-form">
+          {mergeSuccess ? (
+            <SuccessPage
+              compact
+              title="PDF merged"
+              message={`Combined ${mergeDocIds.length} documents into "${mergeSuccess.title}".`}
+              primaryLabel="Open merged PDF"
+              onPrimary={() => {
+                setActiveDocumentId(mergeSuccess.id);
+                onClose();
+              }}
+              secondaryLabel="Done"
+              onSecondary={onClose}
+            />
+          ) : (
+            <>
           <p className="muted-text text-sm">
             Choose documents to combine into a single PDF:
           </p>
@@ -757,6 +792,66 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
               </label>
             ))}
           </div>
+          {mergeDocIds.length > 0 && (
+            <div className="merge-order-section">
+              <strong className="text-sm">Merge order</strong>
+              <div className="doc-manager-list merge-order-list">
+                {mergeDocIds.map((docId, index) => {
+                  const doc = docs.find((d) => d.id === docId);
+                  if (!doc) return null;
+                  return (
+                    <div key={docId} className="doc-manager-row merge-order-row">
+                      <span className="inline-flex items-center gap-2 text-sm">
+                        <span className="note-seq-num">{index + 1}.</span>
+                        {doc.title} ({doc.pageCount}p)
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={isBusy || index === 0}
+                          onClick={() =>
+                            setMergeDocIds((prev) => moveItemInOrder(prev, index, -1))
+                          }
+                          aria-label={`Move ${doc.title} up`}
+                          title="Move up"
+                        >
+                          <ArrowUp size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={isBusy || index === mergeDocIds.length - 1}
+                          onClick={() =>
+                            setMergeDocIds((prev) => moveItemInOrder(prev, index, 1))
+                          }
+                          aria-label={`Move ${doc.title} down`}
+                          title="Move down"
+                        >
+                          <ArrowDown size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn text-danger"
+                          disabled={isBusy}
+                          onClick={() =>
+                            setMergeDocIds((prev) => prev.filter((id) => id !== docId))
+                          }
+                          aria-label={`Remove ${doc.title} from merge`}
+                          title="Remove from merge"
+                        >
+                          <X size={14} />
+                        </button>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="muted-text text-xs">
+                Documents and images merge into the new PDF in this order.
+              </p>
+            </div>
+          )}
           <button
             type="button"
             className="btn btn-primary"
@@ -766,6 +861,8 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
             <Layers size={15} />
             <span>Merge {mergeDocIds.length} PDFs into Project</span>
           </button>
+            </>
+          )}
         </div>
       )}
 
@@ -882,7 +979,7 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
               disabled={isBusy || !activeDoc}
               onClick={() => void handleSummarize()}
             >
-              <Sparkles size={14} />
+              <FileText size={14} />
               <span>Summarize Active PDF</span>
             </button>
             <button

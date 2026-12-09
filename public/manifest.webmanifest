@@ -4,8 +4,8 @@
   "description": "Cross-platform PDF research reader, visual workspace, and linked notes",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FFFFFF",
-  "theme_color": "#2563EB",
+  "background_color": "#FAFAFA",
+  "theme_color": "#171717",
   "icons": [
     {
       "src": "/icon.svg",

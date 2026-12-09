@@ -11,9 +11,10 @@ It combines:
 
 - **Layer 0** (`AGENTS.md`, `CLAUDE.md`): Project identity, routing, and agent boundaries.
 - **Layer 1** (`CONTEXT.md`): Stage routing and active pipeline map.
-- **Layer 2** (`stages/<NN-stage>/CONTEXT.md`): Per-stage agent contract (`Inputs`, `Process`, `Outputs`).
-- **Layer 3** (`_config/`, `.specify/memory/constitution.md`, `stages/*/references/`): Immutable design tokens, tablet platform conventions, and architectural principles.
+- **Layer 2** (`stages/<NN-stage>/CONTEXT.md`): Per-stage agent contract (`Inputs`, `Process`, `Outputs`, `Check`).
+- **Layer 3** (`_config/`, `.specify/memory/constitution.md`, `stages/*/references/`): Factory reference — design tokens, tablet platform conventions, architectural principles. (`_config/` is this workspace's `_shared/`; the name is kept deliberately so existing links keep resolving. Blank templates live in `_templates/`, reusable scripts in `_tools/`.)
 - **Layer 4** (`stages/*/output/`, `.specify/specs/001-studyspace-tablet-app/`, `src/`, `com.agrasandhani/ios/`, `com.agrasandhani/android/`): Working artifacts, source implementation, and native tablet targets. The native projects live under `com.agrasandhani/` via `ios.path` / `android.path` in `capacitor.config.ts`.
+  - Inside `src/`: `components/<domain>/` (auth, common, library, notes, reader, studio, workspace), `context/` (Auth/Workspace/Device providers), `lib/` (pure, unit-tested helpers), `types/agrasandhani.ts` (domain contracts), `styles/app.css` (layered cascade — master design-system overrides append at the end). Tests mirror `lib/` + UI flows in `tests/`.
 
 ## Routing
 
@@ -25,6 +26,7 @@ It combines:
 | Read implementation plan & tasks | `.specify/specs/001-studyspace-tablet-app/plan.md`, `tasks.md` |
 | Check visual tokens & tablet rules | `_config/design-tokens.md`, `_config/tablet-platform-rules.md` |
 | Inspect APK/Web reverse-engineering audit | `stages/01-reverse-engineering/output/apk-web-audit.md` |
+| Folder architecture & where new code goes | `.claude/skills/agrasandhani-architecture/SKILL.md` |
 
 ## Non-Negotiable Rules
 

@@ -1,19 +1,22 @@
-# Stage 01: Reverse Engineering (`stages/01-reverse-engineering/CONTEXT.md`)
+# 01_reverse-engineering - extract reference evidence
+
+One job: turn the reference binary and web build into an audit a builder can trust.
 
 ## Inputs
-| Source | File/Location | Scope | Why |
-|--------|--------------|-------|-----|
-| Reference APK | `../../app-debug.apk` | Capacitor assets, manifest, dex metadata | Primary Android artifact |
-| Live Web App | `https://studyspace-research-app.netlify.app/` | HTML & asset hashes | Verify web parity |
-| Diawi Build | `https://webapp.diawi.com/install/ipcz6K` | App metadata & version | Verify distribution identity |
+- Reference (every run): `../../app-debug.apk` (never modify it)
+- Reference (every run): live web app https://studyspace-research-app.netlify.app/ (hashes only)
+- Reference (every run): Diawi build https://webapp.diawi.com/install/ipcz6K (metadata only)
+
+Do NOT load: `../../src/`, later stages' outputs, or the Spec-Kit specs.
 
 ## Process
-1. Inspect `app-debug.apk` container (`assets/capacitor.config.json`, `assets/capacitor.plugins.json`, `AndroidManifest.xml`, `META-INF/com/android/build/gradle/app-metadata.properties`).
-2. Verify web bundle hashes against `https://studyspace-research-app.netlify.app/`.
-3. Segment vendor bundles (`react@18.3.1`, `pdfjs-dist@4.10.38`, `pdf-lib`, `lucide-react@0.454.0`) from StudySpace application code.
-4. Record complete findings in `output/apk-web-audit.md`.
+1. If `../../app-debug.apk` is missing, stop and say so.
+2. Inspect the APK container: `assets/capacitor.config.json`, `assets/capacitor.plugins.json`, `AndroidManifest.xml`, `META-INF/com/android/build/gradle/app-metadata.properties`.
+3. Verify web bundle hashes against the live web app; segment vendor bundles (`react@18.3.1`, `pdfjs-dist@4.10.38`, `pdf-lib`, `lucide-react@0.454.0`) from application code.
+4. Record findings in `output/apk-web-audit.md`.
 
 ## Outputs
-| Artifact | Location | Format |
-|----------|----------|--------|
-| Audit Report | `output/apk-web-audit.md` | Markdown |
+- `apk-web-audit.md` -> `output/`
+
+## Check
+A person re-runs step 3 and confirms the recorded bundle hashes still match; the verdict is written to `output/check.md`, first line `pass` or `fail: <why>`.

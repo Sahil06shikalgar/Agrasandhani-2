@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   getDocument,
   GlobalWorkerOptions,
@@ -13,6 +14,7 @@ import {
   BookmarkPlus,
   Camera,
   ChevronDown,
+  Check,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
@@ -26,7 +28,9 @@ import {
   FileText,
   FolderOpen,
   Globe,
+  Hand,
   Highlighter,
+  ScanText,
   House,
   Layers,
   LayoutGrid,
@@ -41,12 +45,12 @@ import {
   Redo2,
   RefreshCw,
   Search,
+  Spline,
   Square,
   Trash2,
   Triangle,
   Underline,
   Undo2,
-  Upload,
   X,
   ZoomIn,
   ZoomOut,
@@ -55,6 +59,11 @@ import { useAuth } from '../../context/AuthContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { exportBinaryFile } from '../../lib/nativeExport';
 import { loadPdfBytes } from '../../lib/storage';
+import {
+  annotationIndicatorInputs,
+  buildScrollIndicators,
+} from '../../lib/scrollIndicators';
+import { findConflicts } from '../../lib/conflictDetect';
 import type {
   HighlightColor,
   InkStroke,
@@ -75,7 +84,9 @@ import {
   type TextSelectionInfo,
 } from './pdfDrawing';
 import { PdfPageView, PdfThumbnail } from './PdfPageView';
-import { ThemeSwitcher } from '../common/ThemeSwitcher';
+import { PaneToolOptionsPortal } from '../workspace/PaneToolOptionsPortal';
+import { placePopover } from '../common/popoverPlacement';
+import { ErrorPage, LoadingPage } from '../common/StatusPages';
 import {
   classifyPointerInput,
   createPencilTracker,
@@ -86,6 +97,18 @@ import {
   touchDistance,
   touchMidpoint,
 } from '../../lib/pinchZoom';
+import { isToolVisible, PDF_RAIL_ORDER, orderedToolIds } from '../../lib/toolVisibility';
+import {
+  dispatchSpaceFocus,
+  dispatchZoomChanged,
+  ZOOM_ACTION_EVENT,
+  type ZoomAction,
+  type ZoomSpace,
+} from '../../lib/zoomBridge';
+import { RailTool, RailBarGrip, computeReorderFromMidpoints, useFloatingBarDrag } from '../common/RailTool';
+import { recognizeImage, saveOcrPage } from '../../lib/ocr';
+import { ACT_SECTION_MIME, parseActSectionDrag, type ActSectionDragPayload } from '../../lib/actContent';
+import { pdfAreaEndpoint } from '../../lib/links';
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -100,8 +123,14 @@ interface SearchMatch {
 
 const ZOOM_OPTIONS = [50, 75, 100, 125, 150, 200] as const;
 
-export const PdfReader: React.FC = () => {
-  const { user } = useAuth();
+export interface PdfReaderProps {
+  /** Optional DOM container (e.g. unified top bar in split view) to portal the PDF toolbar into. */
+  toolbarPortalTarget?: HTMLElement | null;
+}
+
+export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null }) => {
+  const { user, settings: appSettings, updateSettings } = useAuth();
+  const toolVisible = (id: string) => isToolVisible(appSettings, id);
   const {
     activeWorkspace,
     activeDocumentId,
@@ -121,11 +150,20 @@ export const PdfReader: React.FC = () => {
     undoAnnotation,
     redoAnnotation,
     saveExcerpt,
+    addIdeaCard,
     setDesktopRightTab,
     setMobileTab,
     jumpTarget,
     jumpToLocation,
     openStudioTab,
+    magicPencilActive,
+    setMagicPencilActive,
+    pendingLinkSource,
+    linkColor,
+    beginLinkFrom,
+    cancelPendingLink,
+    handleEndpointTap,
+    updateSpaceLink,
   } = useWorkspace();
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -138,21 +176,24 @@ export const PdfReader: React.FC = () => {
   const [isBusy, setIsBusy] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  const [showThumbnails, setShowThumbnails] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
-  );
+  // Page-preview thumbnails start closed; open them from the view menu.
+  const [showThumbnails, setShowThumbnails] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'documents' | 'outline'>('documents');
   const [docFilter, setDocFilter] = useState('');
   const [docSortAZ, setDocSortAZ] = useState(false);
   const [docMenuId, setDocMenuId] = useState<string | null>(null);
+  const [confirmRemoveDocId, setConfirmRemoveDocId] = useState<string | null>(null);
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
   const [editingDocTitle, setEditingDocTitle] = useState('');
 
   const [compareOpen, setCompareOpen] = useState(false);
   const [shapesBarOpen, setShapesBarOpen] = useState(false);
+  const [leftRailOpen, setLeftRailOpen] = useState(true);
   const [compareContextChars, setCompareContextChars] = useState(120);
   const [pinnedCompareIds, setPinnedCompareIds] = useState<string[]>([]);
+  const [multiComment, setMultiComment] = useState('');
+  const [multiCommentMsg, setMultiCommentMsg] = useState<string | null>(null);
 
   const [webModalOpen, setWebModalOpen] = useState(false);
   const [webQuery, setWebQuery] = useState('');
@@ -161,6 +202,11 @@ export const PdfReader: React.FC = () => {
     pageNumber: number;
     text: string;
   } | null>(null);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [pdfRailEditing, setPdfRailEditing] = useState(false);
+  const pdfRailRef = useRef<HTMLDivElement | null>(null);
+  const pdfBarDrag = useFloatingBarDrag('agrasandhani_railpos_pdf_v1', { fixed: true });
+  const [ocrProgress, setOcrProgress] = useState<string | null>(null);
 
   const [activeTool, setActiveTool] = useState<ReaderTool>('text-select');
   const [activeColor, setActiveColor] = useState<HighlightColor>(
@@ -172,6 +218,7 @@ export const PdfReader: React.FC = () => {
   const [strokeColor, setStrokeColor] = useState('#2563eb');
   const [strokeWidth, setStrokeWidth] = useState(3);
   const [pencilOnly, setPencilOnly] = useState(false);
+  const [fingerDraw, setFingerDraw] = useState(appSettings.fingerDraw ?? false);
   const [detectedInput, setDetectedInput] = useState<'pencil' | 'hand' | null>(null);
   const readerTrackerRef = useRef<PencilTracker>(createPencilTracker());
   const [capturedArea, setCapturedArea] = useState<CapturedArea | null>(null);
@@ -180,6 +227,27 @@ export const PdfReader: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [isCompactToolbar, setIsCompactToolbar] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreWrapRef = useRef<HTMLDivElement | null>(null);
+  // The "More" menu is portaled to <body> (the navbar tool-options slot
+  // clips absolutely-positioned popovers), so it is fixed-positioned
+  // relative to its trigger and clamped to the viewport on mount.
+  const positionMoreMenu = useCallback((el: HTMLDivElement | null) => {
+    if (!el || !moreWrapRef.current) return;
+    const trigger = moreWrapRef.current.getBoundingClientRect();
+    const menu = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 12;
+    const top = trigger.bottom + 6;
+    const left = Math.max(
+      margin,
+      Math.min(trigger.right - menu.width, vw - margin - menu.width)
+    );
+    el.style.top = `${top}px`;
+    el.style.left = `${left}px`;
+    el.style.right = 'auto';
+    el.style.maxHeight = `${Math.max(140, vh - top - margin)}px`;
+  }, []);
   const [searchScope, setSearchScope] = useState<'doc' | 'all'>('doc');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
@@ -187,6 +255,7 @@ export const PdfReader: React.FC = () => {
 
   const [textSelection, setTextSelection] = useState<TextSelectionInfo | null>(null);
   const [pulsingAnnotationId, setPulsingAnnotationId] = useState<string | null>(null);
+  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
   const [jumpHighlight, setJumpHighlight] = useState<{
     pageNumber: number;
     rects: NormalizedRect[];
@@ -197,6 +266,7 @@ export const PdfReader: React.FC = () => {
   const pageTextsRef = useRef<Map<number, string>>(new Map());
   const readerShellRef = useRef<HTMLElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const pagesColumnRef = useRef<HTMLDivElement | null>(null);
   const autoFitRef = useRef(true);
   const pageRefsMap = useRef<Map<number, HTMLDivElement>>(new Map());
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -408,10 +478,15 @@ export const PdfReader: React.FC = () => {
     const scrollTimer = window.setTimeout(() => {
       const targetEl = pageRefsMap.current.get(jumpTarget.pageNumber);
       if (targetEl) {
-        targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const hitEl = targetEl.querySelector<HTMLElement>('.pdf-jump-hit, .hl-pulse');
+        if (hitEl) {
+          hitEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else {
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
         setCurrentPage(jumpTarget.pageNumber);
       }
-    }, 120);
+    }, 140);
 
     const excerpt = jumpTarget.excerptId
       ? activeWorkspace?.excerpts.find((ex) => ex.id === jumpTarget.excerptId)
@@ -642,34 +717,40 @@ export const PdfReader: React.FC = () => {
     }
   };
 
-  // Observe shell width for compact toolbar mode
+  // Observe shell (or unified top bar) width for compact toolbar mode
   useEffect(() => {
-    const el = readerShellRef.current;
+    const el =
+      toolbarPortalTarget && !isFullscreen
+        ? toolbarPortalTarget
+        : readerShellRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const check = () => setIsCompactToolbar(el.clientWidth < 640);
+    const check = () => setIsCompactToolbar(el.clientWidth < 900);
     check();
     const obs = new ResizeObserver(check);
     obs.observe(el);
     return () => obs.disconnect();
-  }, []);
+  }, [toolbarPortalTarget, isFullscreen]);
 
   // Dismiss "More" menu on outside pointerdown or Escape
   useEffect(() => {
     if (!moreMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (!target?.closest('.pdf-more-wrap')) {
+      if (!target?.closest('.pdf-more-wrap, .app-fixed-popover')) {
         setMoreMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setMoreMenuOpen(false);
     };
+    const onResize = () => setMoreMenuOpen(false);
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
     };
   }, [moreMenuOpen]);
 
@@ -699,14 +780,201 @@ export const PdfReader: React.FC = () => {
     }
   }, [pdfDoc, fitToWidth]);
 
+  // Bare-act sections sent here via "Add to current PDF page" (Acts copy-to menu).
+  useEffect(() => {
+    const onAddActExcerpt = (event: Event) => {
+      const payload = parseActSectionDrag(
+        JSON.stringify((event as CustomEvent).detail ?? {})
+      );
+      if (!payload || !activeDoc) return;
+      saveExcerpt({
+        documentId: activeDoc.id,
+        pageNumber: currentPage,
+        text: payload.text,
+        surroundingContext: payload.title,
+        color: 'blue',
+        comment: '',
+        rects: [],
+      });
+    };
+    window.addEventListener('agrasandhani:add-act-excerpt', onAddActExcerpt);
+    return () => window.removeEventListener('agrasandhani:add-act-excerpt', onAddActExcerpt);
+  }, [activeDoc, currentPage, saveExcerpt]);
+
+  useEffect(() => {
+    dispatchZoomChanged('pdf', Math.round(scale * 100));
+  }, [scale]);
+
+  useEffect(() => {
+    const onZoomAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ space?: ZoomSpace; action?: ZoomAction }>).detail;
+      if (detail?.space !== 'pdf' || !detail.action) return;
+      const scroller = scrollerRef.current;
+      if (detail.action === 'reset') {
+        fitToWidth();
+        return;
+      }
+      if (!scroller) return;
+      const factor = detail.action === 'in' ? 1.2 : 1 / 1.2;
+      const anchorX = scroller.clientWidth / 2;
+      const anchorY = scroller.clientHeight / 2;
+      const ratioX = scroller.scrollWidth > 0 ? (scroller.scrollLeft + anchorX) / scroller.scrollWidth : 0.5;
+      const ratioY = scroller.scrollHeight > 0 ? (scroller.scrollTop + anchorY) / scroller.scrollHeight : 0.5;
+      const next = Math.min(2, Math.max(0.25, Number((scaleRef.current * factor).toFixed(3))));
+      autoFitRef.current = false;
+      setScale(next);
+      window.requestAnimationFrame(() =>
+        window.requestAnimationFrame(() => {
+          scroller.scrollLeft = Math.max(0, ratioX * scroller.scrollWidth - anchorX);
+          scroller.scrollTop = Math.max(0, ratioY * scroller.scrollHeight - anchorY);
+        })
+      );
+    };
+    window.addEventListener(ZOOM_ACTION_EVENT, onZoomAction);
+    return () => window.removeEventListener(ZOOM_ACTION_EVENT, onZoomAction);
+  }, [fitToWidth]);
+
   // Prevent browser pinch-wheel zoom inside PDF pane & support per-pane two-finger pinch zoom
   useEffect(() => {
     const scroller = scrollerRef.current;
-    if (!scroller || !pdfDoc) return;
+    if (!scroller) return;
+    // --- Smooth zoom preview -------------------------------------------
+    // During a pinch/trackpad gesture we scale the pages column with a CSS
+    // transform (origin pinned to the anchor content point, so the anchor
+    // stays under the cursor/fingers with zero scroll churn) and only pay
+    // the expensive pdf.js re-render ONCE, when the gesture commits.
+    type ZoomPreview = {
+      committedScale: number;
+      pendingScale: number;
+      originX: number;
+      originY: number;
+      ratioX: number;
+      ratioY: number;
+      anchorX: number;
+      anchorY: number;
+    };
+    let preview: ZoomPreview | null = null;
+    let commitTimer: number | null = null;
+
+    const applyPreviewTransform = () => {
+      const col = pagesColumnRef.current;
+      if (!col || !preview) return;
+      const k = preview.pendingScale / preview.committedScale;
+      col.style.transformOrigin = `${preview.originX}px ${preview.originY}px`;
+      col.style.transform = k === 1 ? '' : `scale(${k})`;
+    };
+
+    const clearPreviewTransform = () => {
+      const col = pagesColumnRef.current;
+      if (col) {
+        col.style.transform = '';
+        col.style.transformOrigin = '';
+      }
+    };
+
+    const commitPreview = () => {
+      if (!preview) return;
+      const { pendingScale, ratioX, ratioY, anchorX, anchorY } = preview;
+      const committed = preview.committedScale;
+      preview = null;
+      if (commitTimer !== null) {
+        window.clearTimeout(commitTimer);
+        commitTimer = null;
+      }
+      clearPreviewTransform();
+      if (pendingScale === committed) return;
+      autoFitRef.current = false;
+      setScale(Math.min(2, Math.max(0.25, Number(pendingScale.toFixed(3)))));
+      // Touch pinch restores scroll via pendingScrollAnchorRef after the
+      // re-render; wheel/gesture bursts restore via the anchor ratio here.
+      if (!pendingScrollAnchorRef.current) {
+        window.requestAnimationFrame(() =>
+          window.requestAnimationFrame(() => {
+            scroller.scrollLeft = Math.max(0, ratioX * scroller.scrollWidth - anchorX);
+            scroller.scrollTop = Math.max(0, ratioY * scroller.scrollHeight - anchorY);
+          })
+        );
+      }
+    };
+
+    const scheduleCommit = (idleMs: number) => {
+      if (commitTimer !== null) window.clearTimeout(commitTimer);
+      commitTimer = window.setTimeout(() => {
+        commitTimer = null;
+        commitPreview();
+      }, idleMs);
+    };
+
+    const beginPreviewAtClientPoint = (clientX: number, clientY: number) => {
+      const rect = scroller.getBoundingClientRect();
+      const anchorX = clientX - rect.left;
+      const anchorY = clientY - rect.top;
+      const originX = scroller.scrollLeft + anchorX;
+      const originY = scroller.scrollTop + anchorY;
+      preview = {
+        committedScale: scaleRef.current,
+        pendingScale: scaleRef.current,
+        originX,
+        originY,
+        ratioX: scroller.scrollWidth > 0 ? originX / scroller.scrollWidth : 0.5,
+        ratioY: scroller.scrollHeight > 0 ? originY / scroller.scrollHeight : 0.5,
+        anchorX,
+        anchorY,
+      };
+      return preview;
+    };
+
+    const zoomByFactorAtPoint = (factor: number, clientX: number, clientY: number) => {
+      if (!preview) beginPreviewAtClientPoint(clientX, clientY);
+      if (!preview) return;
+      preview.pendingScale = Math.min(
+        2,
+        Math.max(0.25, preview.pendingScale * factor)
+      );
+      applyPreviewTransform();
+    };
+
+    // Trackpad pinch arrives as ctrl+wheel (Chrome/Edge/iPadOS) — zoom to cursor.
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
+        zoomByFactorAtPoint(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+        scheduleCommit(160);
       }
+    };
+
+    // Safari/WebKit trackpad pinch arrives as gesture events instead.
+    let lastGestureScale: number | null = null;
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      lastGestureScale = 1;
+      pinchActiveRef.current = true;
+      setIsPinching(true);
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const gesture = e as unknown as {
+        scale?: number;
+        clientX?: number;
+        clientY?: number;
+      };
+      const s = typeof gesture.scale === 'number' && gesture.scale > 0 ? gesture.scale : 1;
+      if (lastGestureScale === null) lastGestureScale = 1;
+      const factor = s / lastGestureScale;
+      lastGestureScale = s;
+      const rect = scroller.getBoundingClientRect();
+      zoomByFactorAtPoint(
+        factor,
+        gesture.clientX ?? rect.left + rect.width / 2,
+        gesture.clientY ?? rect.top + rect.height / 2
+      );
+    };
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault();
+      lastGestureScale = null;
+      pinchActiveRef.current = false;
+      setIsPinching(false);
+      commitPreview();
     };
 
     const findAnchorForMidpoint = (midX: number, midY: number) => {
@@ -749,6 +1017,29 @@ export const PdfReader: React.FC = () => {
           midX: mid.x,
           midY: mid.y,
         };
+        {
+          const pageEl = pageRefsMap.current.get(anchor.pageNumber);
+          const col = pagesColumnRef.current;
+          const srect = scroller.getBoundingClientRect();
+          let originX = scroller.scrollLeft + (mid.x - srect.left);
+          let originY = scroller.scrollTop + (mid.y - srect.top);
+          if (pageEl && col) {
+            const pr = pageEl.getBoundingClientRect();
+            const cr = col.getBoundingClientRect();
+            originX = pr.left - cr.left + anchor.anchorU * pr.width;
+            originY = pr.top - cr.top + anchor.anchorV * pr.height;
+          }
+          preview = {
+            committedScale: scaleRef.current,
+            pendingScale: scaleRef.current,
+            originX,
+            originY,
+            ratioX: 0.5,
+            ratioY: 0.5,
+            anchorX: mid.x - srect.left,
+            anchorY: mid.y - srect.top,
+          };
+        }
       }
     };
 
@@ -775,12 +1066,14 @@ export const PdfReader: React.FC = () => {
         midX: mid.x,
         midY: mid.y,
       };
-      if (pinchRafRef.current !== null) return;
-      pinchRafRef.current = window.requestAnimationFrame(() => {
-        pinchRafRef.current = null;
+      // Smooth preview: transform only — no pdf.js re-render until release.
+      if (preview) {
+        preview.pendingScale = nextScale;
+        applyPreviewTransform();
+      } else {
         autoFitRef.current = false;
         setScale(nextScale);
-      });
+      }
     };
 
     const onTouchEndOrCancel = (e: TouchEvent) => {
@@ -788,10 +1081,14 @@ export const PdfReader: React.FC = () => {
         pinchActiveRef.current = false;
         pdfPinchStateRef.current = null;
         setIsPinching(false);
+        commitPreview();
       }
     };
 
     scroller.addEventListener('wheel', onWheel, { passive: false });
+    scroller.addEventListener('gesturestart', onGestureStart, { passive: false });
+    scroller.addEventListener('gesturechange', onGestureChange, { passive: false });
+    scroller.addEventListener('gestureend', onGestureEnd, { passive: false });
     scroller.addEventListener('touchstart', onTouchStart, { passive: false });
     scroller.addEventListener('touchmove', onTouchMove, { passive: false });
     scroller.addEventListener('touchend', onTouchEndOrCancel, { passive: true });
@@ -801,7 +1098,15 @@ export const PdfReader: React.FC = () => {
         window.cancelAnimationFrame(pinchRafRef.current);
         pinchRafRef.current = null;
       }
+      if (commitTimer !== null) {
+        window.clearTimeout(commitTimer);
+        commitTimer = null;
+      }
+      clearPreviewTransform();
       scroller.removeEventListener('wheel', onWheel);
+      scroller.removeEventListener('gesturestart', onGestureStart);
+      scroller.removeEventListener('gesturechange', onGestureChange);
+      scroller.removeEventListener('gestureend', onGestureEnd);
       scroller.removeEventListener('touchstart', onTouchStart);
       scroller.removeEventListener('touchmove', onTouchMove);
       scroller.removeEventListener('touchend', onTouchEndOrCancel);
@@ -953,12 +1258,15 @@ export const PdfReader: React.FC = () => {
 
   const handleSendAreaToWorkspace = async (
     areaOverride?: CapturedArea,
-    dropPos?: { canvasX?: number; canvasY?: number }
+    dropPos?: { canvasX?: number; canvasY?: number },
+    keepSelection = false
   ) => {
     const area = areaOverride ?? capturedArea;
     if (!pdfDoc || !activeDoc || !area) return;
 
-    setCapturedArea(null);
+    if (!keepSelection) {
+      setCapturedArea(null);
+    }
     setTextSelection(null);
     window.getSelection()?.removeAllRanges();
     setIsBusy(true);
@@ -1017,6 +1325,73 @@ export const PdfReader: React.FC = () => {
       window.removeEventListener('agrasandhani:drop-area', onDropArea);
     };
   });
+
+  useEffect(() => {
+    const onClearJumpHighlight = () => {
+      setJumpHighlight(null);
+      setPulsingAnnotationId(null);
+    };
+    window.addEventListener('agrasandhani:clear-jump-highlight', onClearJumpHighlight);
+    return () => {
+      window.removeEventListener(
+        'agrasandhani:clear-jump-highlight',
+        onClearJumpHighlight
+      );
+    };
+  }, []);
+
+  // Unselect captured area when clicking outside it (e.g. on another page area or Workspace)
+  useEffect(() => {
+    if (!capturedArea) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.capture-area-overlay, .capture-drag-pill, .markup-toolbar')) {
+        return;
+      }
+      setCapturedArea(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCapturedArea(null);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [capturedArea]);
+
+  useEffect(() => {
+    if (activeTool !== 'capture-area') {
+      setCapturedArea(null);
+    }
+    if (activeTool !== 'move') {
+      setSelectedAnnotationId(null);
+    }
+  }, [activeTool]);
+
+  // Reset active PDF tool back to default when clicking empty background or switching to Workspace
+  useEffect(() => {
+    if (activeTool === 'text-select' && !shapesBarOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          '.pdf-page-container, .floating-left-rail, .markup-toolbar, .pdf-toolbar, .pdf-thumbnails-sidebar, .lt-menu-drawer, .floating-popover, .digest-drawer, .pdf-search-panel, .unified-workspace-topbar'
+        )
+      ) {
+        return;
+      }
+      setActiveTool('text-select');
+      setShapesBarOpen(false);
+      setCapturedArea(null);
+      setTextSelection(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [activeTool, shapesBarOpen]);
 
   const handleExportPagePng = async (area?: CapturedArea) => {
     if (!pdfDoc || !activeDoc) return;
@@ -1104,6 +1479,21 @@ export const PdfReader: React.FC = () => {
           })),
         },
       });
+    } else if (
+      ann.annotationType === 'highlight' ||
+      ann.annotationType === 'underline' ||
+      ann.annotationType === 'comment'
+    ) {
+      updateAnnotation(ann.id, {
+        position: {
+          ...ann.position,
+          rects: ann.position.rects.map((r) => ({
+            ...r,
+            x: Math.min(Math.max(0, 1 - r.width), Math.max(0, r.x + dx)),
+            y: Math.min(Math.max(0, 1 - r.height), Math.max(0, r.y + dy)),
+          })),
+        },
+      });
     } else if (ann.annotationType === 'text-note') {
       updateAnnotation(ann.id, {
         position: {
@@ -1124,6 +1514,11 @@ export const PdfReader: React.FC = () => {
     if (kind === 'pencil' || kind === 'hand') {
       setDetectedInput(kind);
     }
+    if (kind === 'palm') return;
+    setJumpHighlight(null);
+    setPulsingAnnotationId(null);
+    setTextSelection(null);
+    window.dispatchEvent(new CustomEvent('agrasandhani:clear-ws-selection'));
   };
 
   const handleScrollerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1189,6 +1584,48 @@ export const PdfReader: React.FC = () => {
     }
   };
 
+  const runOcrCurrentPage = async () => {
+    if (!pdfDoc || !activeDoc || ocrBusy) return;
+    setOcrBusy(true);
+    setOcrProgress('Preparing page image…');
+    try {
+      const page = await pdfDoc.getPage(currentPage);
+      const viewport = page.getViewport({ scale: 2.5 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      const dataUrl = canvas.toDataURL('image/png');
+      const result = await recognizeImage(dataUrl, (pct) =>
+        setOcrProgress(`OCR recognizing… ${pct}%`)
+      );
+      if (!result.text) {
+        setOcrProgress('OCR found no text on this page.');
+        return;
+      }
+      saveOcrPage(activeDoc.id, currentPage, {
+        imgW: viewport.width,
+        imgH: viewport.height,
+        words: result.words,
+      });
+      window.dispatchEvent(
+        new CustomEvent('agrasandhani:ocr-saved', {
+          detail: { documentId: activeDoc.id, pageNumber: currentPage },
+        })
+      );
+      setOcrResult({ pageNumber: currentPage, text: result.text });
+      setOcrProgress(null);
+    } catch (err) {
+      setOcrProgress(
+        `OCR failed: ${err instanceof Error ? err.message : 'unknown error'}`
+      );
+    } finally {
+      setOcrBusy(false);
+    }
+  };
+
   const handleApplySelectionMarkup = (type: 'highlight' | 'underline') => {
     if (!activeDoc || !textSelection) return;
     const created = addAnnotation({
@@ -1241,6 +1678,54 @@ export const PdfReader: React.FC = () => {
     (ann) => ann.documentId === activeDoc?.id
   );
   const allAnnotations = activeWorkspace?.annotations ?? [];
+  const scrollIndicators = buildScrollIndicators(pageCount, [
+    ...annotationIndicatorInputs(docAnnotations),
+    ...Array.from(
+      new Set(
+        searchMatches
+          .filter((m) => m.documentId === activeDoc?.id)
+          .map((m) => m.pageNumber)
+      )
+    ).map((p) => ({
+      pageNumber: p,
+      kind: 'search' as const,
+      label: `Search result p.${p}`,
+    })),
+    ...((activeDoc?.bookmarkedPages ?? []) as number[]).map((p) => ({
+      pageNumber: p,
+      kind: 'bookmark' as const,
+      label: `Bookmark p.${p}`,
+    })),
+  ]);
+  const pinnedAnnotations = allAnnotations.filter((ann) =>
+    pinnedCompareIds.includes(ann.id)
+  );
+  const conflictFlags = findConflicts(
+    pinnedAnnotations.map((ann) => ({
+      id: ann.id,
+      text: ann.selectedText || ann.surroundingContext || '',
+      label: `${documents.find((d) => d.id === ann.documentId)?.title ?? 'Doc'} · p.${ann.pageNumber}`,
+    }))
+  );
+  const handleAddPinnedComment = () => {
+    const pinned = pinnedAnnotations.filter((ann) => ann.selectedText);
+    if (pinned.length < 2) return;
+    const comment = multiComment.trim();
+    const title = `Multi-passage comment · p.${pinned[0].pageNumber}`;
+    const body = [
+      comment ? `Comment: ${comment}` : 'Comment on multiple passages:',
+      '',
+      ...pinned.map(
+        (ann, idx) =>
+          `${idx + 1}. [${documents.find((d) => d.id === ann.documentId)?.title ?? 'Doc'} · p.${ann.pageNumber}] ${ann.selectedText}`
+      ),
+    ].join('\n');
+    addIdeaCard(title, body, 'yellow');
+    setMultiComment('');
+    setMultiCommentMsg(
+      `Added a comment linking ${pinned.length} passages to the workspace.`
+    );
+  };
   const activeSearchPage =
     searchMatches[activeMatchIndex]?.documentId === activeDoc?.id
       ? searchMatches[activeMatchIndex]?.pageNumber
@@ -1292,7 +1777,8 @@ export const PdfReader: React.FC = () => {
         })();
       }}
     >
-      <div className="pdf-toolbar">
+      <PaneToolOptionsPortal selector="[data-pdf-toolbar-slot]">
+        <div className="pdf-toolbar">
         <div className="pdf-toolbar-group pdf-toolbar-doc-group">
           <button
             type="button"
@@ -1336,7 +1822,7 @@ export const PdfReader: React.FC = () => {
             title="Import new PDF or Image"
             aria-label="Import new PDF or Image"
           >
-            <Upload size={15} />
+            <FilePlus2 size={15} />
           </button>
 
           {!isCompactToolbar && (
@@ -1429,19 +1915,21 @@ export const PdfReader: React.FC = () => {
 
             <span className="toolbar-divider" aria-hidden="true" />
 
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => {
-                autoFitRef.current = false;
-                setScale((prev) =>
-                  Math.max(0.25, Number((prev - 0.15).toFixed(2)))
-                );
-              }}
-              title="Zoom out"
-            >
-              <ZoomOut size={15} />
-            </button>
+            {!isCompactToolbar && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  autoFitRef.current = false;
+                  setScale((prev) =>
+                    Math.max(0.25, Number((prev - 0.15).toFixed(2)))
+                  );
+                }}
+                title="Zoom out"
+              >
+                <ZoomOut size={15} />
+              </button>
+            )}
 
             <select
               className="relation-select"
@@ -1464,19 +1952,21 @@ export const PdfReader: React.FC = () => {
               ))}
             </select>
 
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => {
-                autoFitRef.current = false;
-                setScale((prev) =>
-                  Math.min(2, Number((prev + 0.15).toFixed(2)))
-                );
-              }}
-              title="Zoom in (up to 200%)"
-            >
-              <ZoomIn size={15} />
-            </button>
+            {!isCompactToolbar && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  autoFitRef.current = false;
+                  setScale((prev) =>
+                    Math.min(2, Number((prev + 0.15).toFixed(2)))
+                  );
+                }}
+                title="Zoom in (up to 200%)"
+              >
+                <ZoomIn size={15} />
+              </button>
+            )}
 
             <button
               type="button"
@@ -1488,7 +1978,7 @@ export const PdfReader: React.FC = () => {
             </button>
 
             {isCompactToolbar ? (
-              <div className="pdf-more-wrap">
+              <div className="pdf-more-wrap" ref={moreWrapRef}>
                 <button
                   type="button"
                   className={`icon-btn ${moreMenuOpen ? 'active' : ''}`}
@@ -1500,8 +1990,8 @@ export const PdfReader: React.FC = () => {
                 >
                   <EllipsisVertical size={15} />
                 </button>
-                {moreMenuOpen && (
-                  <div className="compact-menu-popover" role="menu">
+                {moreMenuOpen && createPortal(
+                  <div ref={positionMoreMenu} className="compact-menu-popover app-fixed-popover" role="menu">
                     <button
                       type="button"
                       className="compact-menu-item"
@@ -1511,7 +2001,7 @@ export const PdfReader: React.FC = () => {
                         importInputRef.current?.click();
                       }}
                     >
-                      <Upload size={14} />
+                      <FilePlus2 size={14} />
                       <span>Import PDF / Image</span>
                     </button>
                     <button
@@ -1602,7 +2092,8 @@ export const PdfReader: React.FC = () => {
                       {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
                       <span>{isFullscreen ? 'Exit full-screen' : 'Full-screen'}</span>
                     </button>
-                  </div>
+                  </div>,
+                  document.body
                 )}
               </div>
             ) : (
@@ -1643,12 +2134,148 @@ export const PdfReader: React.FC = () => {
                 </button>
               </>
             )}
-            <ThemeSwitcher compact />
           </div>
         )}
-      </div>
+        </div>
+      </PaneToolOptionsPortal>
+
+      <PaneToolOptionsPortal selector="[data-pane-tool-options]">
+      {activeDoc && activeTool === 'text-select' && !shapesBarOpen && (
+        <div
+          className="markup-toolbar"
+          role="toolbar"
+          aria-label="Highlight and underline options"
+        >
+          <div className="markup-tools-group">
+            <span
+              className="text-xs font-semibold muted-text"
+              style={{ marginRight: 4 }}
+            >
+              Highlight:
+            </span>
+            {HIGHLIGHT_COLOR_OPTIONS.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                className={`color-dot dot-${c.id} ${
+                  activeColor === c.id ? 'selected' : ''
+                }`}
+                style={{ width: 18, height: 18 }}
+                onClick={() => setActiveColor(c.id)}
+                title={`Highlight color: ${c.label}`}
+                aria-label={`Highlight color ${c.label}`}
+              />
+            ))}
+            <span className="toolbar-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className={`icon-btn ${
+                autoMode === 'highlight' ? 'active' : ''
+              }`}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (textSelection) {
+                  handleApplySelectionMarkup('highlight');
+                  return;
+                }
+                setActiveTool('text-select');
+                setAutoMode((prev) =>
+                  prev === 'highlight' ? 'popover' : 'highlight'
+                );
+              }}
+              title={
+                textSelection
+                  ? 'Highlight selected text'
+                  : autoMode === 'highlight'
+                    ? 'Marker ON — drag on text to highlight (Pencil, mouse, or finger; page will not scroll)'
+                    : 'Activate Marker (drag on text to highlight, or long-press then tap Highlight)'
+              }
+              aria-label="Highlight text"
+            >
+              <Highlighter size={15} />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${
+                autoMode === 'underline' ? 'active' : ''
+              }`}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (textSelection) {
+                  handleApplySelectionMarkup('underline');
+                  return;
+                }
+                setActiveTool('text-select');
+                setAutoMode((prev) =>
+                  prev === 'underline' ? 'popover' : 'underline'
+                );
+              }}
+              title={
+                textSelection
+                  ? 'Underline selected text'
+                  : autoMode === 'underline'
+                    ? 'Pencil Underline ON (or long-press text then tap Underline)'
+                    : 'Activate Underline'
+              }
+              aria-label="Underline text"
+            >
+              <Underline size={15} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={ocrBusy}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => void runOcrCurrentPage()}
+              title="OCR this page — turn scanned/handwritten text into selectable text"
+              aria-label="OCR this page"
+            >
+              <ScanText size={15} />
+            </button>
+            {ocrProgress && (
+              <span className="text-xs muted-text" role="status">{ocrProgress}</span>
+            )}
+            {textSelection && (
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={handleSendSelectionToWorkspace}
+                title="Send selected text to Workspace"
+              >
+                <BookmarkPlus size={13} />
+                <span>Send to Workspace</span>
+              </button>
+            )}
+            {textSelection && activeDoc && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() =>
+                  beginLinkFrom(
+                    pdfAreaEndpoint({
+                      documentId: activeDoc.id,
+                      pageNumber: textSelection.pageNumber,
+                      text: textSelection.text,
+                      rects: textSelection.rects,
+                    })
+                  )
+                }
+                title="Link selected text with Magic Pencil"
+                aria-label="Link selected text"
+              >
+                <Spline size={13} />
+                <span>Link</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      </PaneToolOptionsPortal>
 
       {activeDoc && activeTool === 'capture-area' && (
+        <PaneToolOptionsPortal selector="[data-pane-tool-options]">
         <div
           className="markup-toolbar"
           role="toolbar"
@@ -1695,8 +2322,10 @@ export const PdfReader: React.FC = () => {
             </button>
           </div>
         </div>
+        </PaneToolOptionsPortal>
       )}
 
+      <PaneToolOptionsPortal selector="[data-pane-tool-options]">
       {activeDoc &&
         (shapesBarOpen ||
           activeTool === 'ink' ||
@@ -1786,6 +2415,20 @@ export const PdfReader: React.FC = () => {
                 <PenTool size={12} />
                 <span>{pencilOnly ? 'Pencil Only: ON' : 'Pencil + Hand'}</span>
               </button>
+              <button
+                type="button"
+                className={`btn btn-xs ${fingerDraw ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => {
+                  const next = !fingerDraw;
+                  setFingerDraw(next);
+                  updateSettings({ fingerDraw: next });
+                }}
+                title="Finger Draw: finger touch draws/highlights like a stylus (overrides Pencil Only)"
+                aria-pressed={fingerDraw}
+              >
+                <Hand size={12} />
+                <span>{fingerDraw ? 'Finger Draw: ON' : 'Finger Draw'}</span>
+              </button>
               {detectedInput && (
                 <span className="input-mode-badge" aria-live="polite">
                   {detectedInput === 'pencil' ? 'Apple Pencil' : 'Hand Touch'}
@@ -1841,6 +2484,32 @@ export const PdfReader: React.FC = () => {
             <button
               type="button"
               className="btn btn-secondary btn-xs"
+              onClick={() =>
+                beginLinkFrom(
+                  pdfAreaEndpoint({
+                    documentId: activeDoc.id,
+                    pageNumber: capturedArea.pageNumber,
+                    text: `Captured area · page ${capturedArea.pageNumber}`,
+                    rects: [
+                      {
+                        x: capturedArea.x,
+                        y: capturedArea.y,
+                        width: capturedArea.width,
+                        height: capturedArea.height,
+                      },
+                    ],
+                  })
+                )
+              }
+              title="Link this area with Magic Pencil"
+              aria-label="Link captured area"
+            >
+              <Spline size={13} />
+              <span>Link Area</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
               disabled={isBusy}
               onClick={() => void handleExportPagePng(capturedArea)}
             >
@@ -1860,6 +2529,7 @@ export const PdfReader: React.FC = () => {
           </div>
         </div>
       )}
+      </PaneToolOptionsPortal>
 
       {compareOpen && (
         <div className="digest-drawer">
@@ -1925,6 +2595,71 @@ export const PdfReader: React.FC = () => {
                     </div>
                   );
                 })}
+            </div>
+          )}
+
+          {pinnedCompareIds.length > 1 && (
+            <div className="multi-comment-row">
+              <input
+                type="text"
+                value={multiComment}
+                onChange={(e) => setMultiComment(e.target.value)}
+                placeholder="Comment on pinned passages…"
+                aria-label="Comment on pinned passages"
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={handleAddPinnedComment}
+              >
+                Add comment ({pinnedCompareIds.length})
+              </button>
+              {multiCommentMsg && (
+                <span className="text-xs muted-text" role="status">
+                  {multiCommentMsg}
+                </span>
+              )}
+            </div>
+          )}
+
+          {conflictFlags.length > 0 && (
+            <div className="conflict-list">
+              <strong>Possible conflicts ({conflictFlags.length})</strong>
+              {conflictFlags.map((flag, idx) => {
+                const annA = allAnnotations.find((a) => a.id === flag.passageA.id);
+                const annB = allAnnotations.find((a) => a.id === flag.passageB.id);
+                return (
+                  <div key={idx} className="conflict-flag">
+                    <div className="conflict-reason">{flag.reasons.join(' · ')}</div>
+                    <div className="compare-side-by-side">
+                      {[annA, annB].map((ann, slot) => {
+                        const passage = slot === 0 ? flag.passageA : flag.passageB;
+                        return (
+                          <div key={slot} className="compare-slot">
+                            <div className="excerpt-source-row">
+                              <span className="excerpt-source-title">{passage.label}</span>
+                              {ann && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-xs"
+                                  onClick={() =>
+                                    jumpToLocation(ann.documentId, ann.pageNumber, ann.id)
+                                  }
+                                >
+                                  Jump
+                                </button>
+                              )}
+                            </div>
+                            <p className="text-sm">
+                              {passage.text.slice(0, compareContextChars + 160)}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -2316,7 +3051,7 @@ export const PdfReader: React.FC = () => {
                               </button>
 
                               {docMenuId === doc.id && (
-                                <div className="lt-drawer-doc-popover">
+                                <div ref={placePopover} className="lt-drawer-doc-popover">
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -2358,17 +3093,19 @@ export const PdfReader: React.FC = () => {
                                     type="button"
                                     className="danger"
                                     onClick={() => {
-                                      setDocMenuId(null);
-                                      if (
-                                        window.confirm(
-                                          `Remove "${doc.title}" from this project?`
-                                        )
-                                      ) {
+                                      if (confirmRemoveDocId === doc.id) {
+                                        setConfirmRemoveDocId(null);
+                                        setDocMenuId(null);
                                         void removeDocument(doc.id);
+                                      } else {
+                                        setConfirmRemoveDocId(doc.id);
                                       }
                                     }}
                                   >
-                                    <Trash2 size={13} /> Remove
+                                    <Trash2 size={13} />{' '}
+                                    {confirmRemoveDocId === doc.id
+                                      ? 'Confirm remove'
+                                      : 'Remove'}
                                   </button>
                                 </div>
                               )}
@@ -2401,11 +3138,7 @@ export const PdfReader: React.FC = () => {
                           onClick={() => goToPage(tb.pageNumber)}
                           title={tb.text}
                         >
-                          <Bookmark
-                            size={14}
-                            fill="#fde047"
-                            color="#fde047"
-                          />
+                          <Bookmark size={14} />
                           <span>
                             p.{tb.pageNumber}: {tb.label}
                           </span>
@@ -2491,7 +3224,38 @@ export const PdfReader: React.FC = () => {
         )}
 
         {activeDoc && (
-          <div className="floating-left-rail" aria-label="Markup & PDF Tools">
+          <div
+            ref={pdfRailRef}
+            className={`floating-left-rail ${leftRailOpen ? 'is-open' : 'is-collapsed'}`}
+            style={pdfBarDrag.barStyle}
+            aria-label="Markup & PDF Tools"
+          >
+            <RailBarGrip
+              label="Drag to move PDF toolbar"
+              onPointerDown={pdfBarDrag.onHandlePointerDown}
+              onPointerMove={pdfBarDrag.onHandlePointerMove}
+              onPointerUp={pdfBarDrag.onHandlePointerUp}
+            />
+            <button
+              type="button"
+              className="icon-btn rail-toggle-btn"
+              onClick={() => setLeftRailOpen((prev) => !prev)}
+              title={leftRailOpen ? 'Close markup toolbar' : 'Open markup toolbar'}
+              aria-label={leftRailOpen ? 'Close markup toolbar' : 'Open markup toolbar'}
+              aria-expanded={leftRailOpen}
+            >
+              {leftRailOpen ? <ChevronLeft size={14} /> : <ChevronRight size={15} />}
+            </button>
+
+            {leftRailOpen && (
+              <>
+                <span
+                  className="toolbar-divider"
+                  style={{ width: '70%', height: 1 }}
+                />
+            {(() => {
+              const tools: Record<string, React.ReactNode> = {
+                pdfHighlight: (
             <button
               type="button"
               className={`icon-btn ${
@@ -2500,112 +3264,53 @@ export const PdfReader: React.FC = () => {
               onClick={() => {
                 setActiveTool('text-select');
                 setShapesBarOpen(false);
+                setJumpHighlight(null);
+                setPulsingAnnotationId(null);
+                window.dispatchEvent(new CustomEvent('agrasandhani:clear-ws-selection'));
               }}
               title="Text Select & Highlight"
             >
               <Highlighter size={16} />
             </button>
-
-            {activeTool === 'text-select' && (
-              <>
-                {HIGHLIGHT_COLOR_OPTIONS.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className={`color-dot dot-${c.id} ${
-                      activeColor === c.id ? 'selected' : ''
-                    }`}
-                    style={{ width: 15, height: 15 }}
-                    onClick={() => setActiveColor(c.id)}
-                    title={`Highlight color: ${c.label}`}
-                    aria-label={`Highlight color ${c.label}`}
-                  />
-                ))}
-                <button
-                  type="button"
-                  className={`icon-btn ${
-                    autoMode === 'highlight' ? 'active' : ''
-                  }`}
-                  onPointerDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (textSelection) {
-                      handleApplySelectionMarkup('highlight');
-                      return;
-                    }
-                    setActiveTool('text-select');
-                    setAutoMode((prev) =>
-                      prev === 'highlight' ? 'popover' : 'highlight'
-                    );
-                  }}
-                  title={
-                    textSelection
-                      ? 'Highlight selected text'
-                      : autoMode === 'highlight'
-                        ? 'Pencil Marker ON (or long-press text then tap Highlight)'
-                        : 'Activate Marker (Pencil drag-to-highlight or tap to highlight selected text)'
-                  }
-                  aria-label="Highlight text"
-                >
-                  <Highlighter size={14} />
-                </button>
-                <button
-                  type="button"
-                  className={`icon-btn ${
-                    autoMode === 'underline' ? 'active' : ''
-                  }`}
-                  onPointerDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (textSelection) {
-                      handleApplySelectionMarkup('underline');
-                      return;
-                    }
-                    setActiveTool('text-select');
-                    setAutoMode((prev) =>
-                      prev === 'underline' ? 'popover' : 'underline'
-                    );
-                  }}
-                  title={
-                    textSelection
-                      ? 'Underline selected text'
-                      : autoMode === 'underline'
-                        ? 'Pencil Underline ON (or long-press text then tap Underline)'
-                        : 'Activate Underline'
-                  }
-                  aria-label="Underline text"
-                >
-                  <Underline size={14} />
-                </button>
-                {textSelection && (
-                  <button
-                    type="button"
-                    className="icon-btn active"
-                    onPointerDown={(e) => e.preventDefault()}
-                    onClick={handleSendSelectionToWorkspace}
-                    title="Send selected text to Workspace"
-                    aria-label="Send selected text to Workspace"
-                  >
-                    <BookmarkPlus size={14} />
-                  </button>
-                )}
-                <span
-                  className="toolbar-divider"
-                  style={{ width: '70%', height: 1 }}
-                />
-              </>
-            )}
-
+                ),
+                pdfMagic: (
+            <button
+              type="button"
+              className={`icon-btn ${magicPencilActive ? 'active' : ''}`}
+              onClick={() => {
+                if (magicPencilActive) {
+                  cancelPendingLink();
+                  setMagicPencilActive(false);
+                } else {
+                  setActiveTool('text-select');
+                  setShapesBarOpen(false);
+                  setMagicPencilActive(true);
+                }
+              }}
+              title="Magic Pencil — make connections (its only job)"
+              aria-label="Magic Pencil connections"
+              aria-pressed={magicPencilActive}
+            >
+              <Spline size={16} />
+            </button>
+                ),
+                pdfPen: (
             <button
               type="button"
               className={`icon-btn ${activeTool === 'ink' ? 'active' : ''}`}
               onClick={() => {
                 setActiveTool('ink');
                 setShapesBarOpen(false);
+                setJumpHighlight(null);
+                setPulsingAnnotationId(null);
+                window.dispatchEvent(new CustomEvent('agrasandhani:clear-ws-selection'));
               }}
               title="Freehand Pen"
             >
               <PenTool size={16} />
             </button>
-
+                ),
+                pdfCapture: (
             <button
               type="button"
               className={`icon-btn ${
@@ -2614,50 +3319,84 @@ export const PdfReader: React.FC = () => {
               onClick={() => {
                 setActiveTool('capture-area');
                 setShapesBarOpen(false);
+                setJumpHighlight(null);
+                setPulsingAnnotationId(null);
+                window.dispatchEvent(new CustomEvent('agrasandhani:clear-ws-selection'));
               }}
               title="Capture Area (All Shapes & Freehand)"
             >
               <Crop size={16} />
             </button>
-
+                ),
+                pdfMove: (
             <button
               type="button"
               className={`icon-btn ${activeTool === 'move' ? 'active' : ''}`}
               onClick={() => {
                 setActiveTool('move');
                 setShapesBarOpen(false);
+                setJumpHighlight(null);
+                setPulsingAnnotationId(null);
+                window.dispatchEvent(new CustomEvent('agrasandhani:clear-ws-selection'));
               }}
               title="Select & Move Annotations"
             >
               <MousePointer2 size={16} />
             </button>
-
+                ),
+                pdfShapes: (
             <button
               type="button"
-              className={`icon-btn ${shapesBarOpen ? 'active' : ''}`}
-              onClick={() => setShapesBarOpen((prev) => !prev)}
+              className={`icon-btn ${
+                activeTool === 'rect' ||
+                activeTool === 'ellipse' ||
+                activeTool === 'triangle' ||
+                activeTool === 'arrow' ||
+                activeTool === 'line'
+                  ? 'active'
+                  : ''
+              }`}
+              onClick={() => {
+                setJumpHighlight(null);
+                setPulsingAnnotationId(null);
+                window.dispatchEvent(new CustomEvent('agrasandhani:clear-ws-selection'));
+                const isShape =
+                  activeTool === 'rect' ||
+                  activeTool === 'ellipse' ||
+                  activeTool === 'triangle' ||
+                  activeTool === 'arrow' ||
+                  activeTool === 'line';
+                if (!isShape) {
+                  setActiveTool('rect');
+                  setShapesBarOpen(true);
+                } else {
+                  setShapesBarOpen((prev) => !prev);
+                }
+              }}
               title="Shapes & Stroke Options"
             >
               <Square size={16} />
             </button>
-
+                ),
+                pdfEraser: (
             <button
               type="button"
               className={`icon-btn ${activeTool === 'eraser' ? 'active' : ''}`}
               onClick={() => {
                 setActiveTool('eraser');
                 setShapesBarOpen(false);
+                setJumpHighlight(null);
+                setPulsingAnnotationId(null);
+                window.dispatchEvent(new CustomEvent('agrasandhani:clear-ws-selection'));
               }}
               title="Eraser"
             >
               <Eraser size={16} />
             </button>
-
-            <span
-              className="toolbar-divider"
-              style={{ width: '70%', height: 1 }}
-            />
-
+                ),
+                pdfStudioTools: (
+                  <>
+                    <span className="toolbar-divider" style={{ width: '70%', height: 1 }} />
             <button
               type="button"
               className="icon-btn"
@@ -2666,6 +3405,51 @@ export const PdfReader: React.FC = () => {
             >
               <Layers size={16} />
             </button>
+                  </>
+                ),
+              };
+              const order = orderedToolIds(PDF_RAIL_ORDER, appSettings.toolOrder).filter(
+                (id) => toolVisible(id)
+              );
+              return (
+                <>
+                  {pdfRailEditing && (
+                    <button
+                      type="button"
+                      className="icon-btn rail-edit-done"
+                      onClick={() => setPdfRailEditing(false)}
+                      aria-label="Done reordering tools"
+                      title="Done — long-press a tool and drag to move it"
+                    >
+                      <Check size={15} />
+                    </button>
+                  )}
+                  {order.map((id) => (
+                    <RailTool
+                      key={id}
+                      toolId={id}
+                      editing={pdfRailEditing}
+                      onEnterEdit={() => setPdfRailEditing(true)}
+                      onDragReorder={(clientY, midpoints) => {
+                        const rail = pdfRailRef.current;
+                        if (!rail) return;
+                        const next = computeReorderFromMidpoints(midpoints, id, clientY, order);
+                        if (next) {
+                          const others = (appSettings.toolOrder ?? []).filter(
+                            (x) => !(PDF_RAIL_ORDER as readonly string[]).includes(x)
+                          );
+                          updateSettings({ toolOrder: [...others, ...next] });
+                        }
+                      }}
+                    >
+                      {tools[id]}
+                    </RailTool>
+                  ))}
+                </>
+              );
+            })()}
+              </>
+            )}
           </div>
         )}
 
@@ -2691,31 +3475,61 @@ export const PdfReader: React.FC = () => {
         <div
           ref={scrollerRef}
           className={`pdf-scroller ${isPinching ? 'is-pinching' : ''}`}
+          onPointerDownCapture={() => dispatchSpaceFocus('pdf')}
           onPointerDown={handleScrollerPointerDown}
           onPointerMove={handleScrollerPointerMove}
           onPointerUp={handleScrollerPointerUpOrCancel}
           onPointerCancel={handleScrollerPointerUpOrCancel}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes(ACT_SECTION_MIME)) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+            }
+          }}
+          onDrop={(e) => {
+            const payload = parseActSectionDrag(e.dataTransfer.getData(ACT_SECTION_MIME));
+            if (!payload || !activeDoc) return;
+            e.preventDefault();
+            saveExcerpt({
+              documentId: activeDoc.id,
+              pageNumber: currentPage,
+              text: payload.text,
+              surroundingContext: payload.title,
+              color: 'blue',
+              comment: '',
+              rects: [],
+            });
+          }}
         >
+          {scrollIndicators.length > 0 && (
+            <div className="pdf-scroll-indicators" aria-label="Document markers">
+              {scrollIndicators.map((ind) => (
+                <button
+                  key={ind.key}
+                  type="button"
+                  className={`pdf-scroll-indicator-dot kind-${ind.kind}`}
+                  style={{ top: `${ind.topPercent}%` }}
+                  title={ind.label}
+                  aria-label={ind.label}
+                  onClick={() => goToPage(ind.pageNumber)}
+                />
+              ))}
+            </div>
+          )}
           {activeDoc ? (
             isLoadingPdf ? (
-              <div className="empty-state" aria-busy="true">
-                <div className="spinner" />
-                <p className="muted-text">Loading {activeDoc.title}…</p>
-              </div>
+              <LoadingPage compact message={`Loading ${activeDoc.title}…`} />
             ) : pdfError ? (
-              <div className="empty-state">
-                <p className="error-text">{pdfError}</p>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => importInputRef.current?.click()}
-                >
-                  Import PDF / Image
-                </button>
-              </div>
+              <ErrorPage
+                compact
+                title="Couldn't open this PDF"
+                message={pdfError}
+                onRetry={() => importInputRef.current?.click()}
+                retryLabel="Import PDF / Image"
+              />
             ) : (
               pdfDoc && (
-                <div className="pdf-pages-column">
+                <div className="pdf-pages-column" ref={pagesColumnRef}>
                   {Array.from({ length: pageCount }, (_, idx) => idx + 1).map(
                     (pageNum) => (
                       <PdfPageView
@@ -2728,7 +3542,7 @@ export const PdfReader: React.FC = () => {
                         annotations={docAnnotations.filter(
                           (ann) => ann.pageNumber === pageNum
                         )}
-                        selectedAnnotationId={null}
+                        selectedAnnotationId={selectedAnnotationId}
                         searchQuery={searchQuery}
                         isSearchActivePage={activeSearchPage === pageNum}
                         pulsingAnnotationId={pulsingAnnotationId}
@@ -2750,6 +3564,7 @@ export const PdfReader: React.FC = () => {
                         isScannedDoc={activeDoc.isScanned}
                         totalPages={pageCount}
                         pencilOnly={pencilOnly}
+                        fingerDraw={fingerDraw}
                         markupMode={autoMode}
                         pinchActiveRef={pinchActiveRef}
                         inputTracker={readerTrackerRef.current}
@@ -2791,7 +3606,15 @@ export const PdfReader: React.FC = () => {
                           });
                         }}
                         onPlaceTextNote={() => undefined}
-                        onSelectAnnotation={() => undefined}
+                        spaceLinks={activeWorkspace?.links ?? []}
+                        magicPencilActive={magicPencilActive}
+                        pendingLinkSource={pendingLinkSource}
+                        linkColor={linkColor}
+                        onEndpointTap={handleEndpointTap}
+                        onCancelPendingLink={cancelPendingLink}
+                        onUpdateSpaceLink={updateSpaceLink}
+                        onSelectAnnotation={(ann) => setSelectedAnnotationId(ann.id)}
+                        onClearAnnotationSelection={() => setSelectedAnnotationId(null)}
                         onMoveAnnotation={handleMoveAnnotation}
                         onEraseAnnotation={deleteAnnotation}
                         onSelectText={(sel) => {
@@ -2836,7 +3659,7 @@ export const PdfReader: React.FC = () => {
                   className="btn btn-primary"
                   onClick={() => importInputRef.current?.click()}
                 >
-                  <Upload size={16} />
+                  <FilePlus2 size={16} />
                   <span>Import PDF / Image</span>
                 </button>
                 <button
@@ -3011,7 +3834,7 @@ export const PdfReader: React.FC = () => {
                     importInputRef.current?.click();
                   }}
                 >
-                  <Upload size={14} />
+                  <FilePlus2 size={14} />
                   <span>Upload PDF File</span>
                 </button>
               </div>

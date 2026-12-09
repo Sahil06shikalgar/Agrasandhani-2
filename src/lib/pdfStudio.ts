@@ -10,6 +10,27 @@ import { loadPdfBytes } from './storage';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+/**
+ * Moves the item at `index` one step up (-1) or down (+1) in an ordering
+ * list (e.g. the PDF merge queue), clamping at both ends. Returns a new
+ * array; the input is never mutated.
+ */
+export function moveItemInOrder<T>(
+  items: readonly T[],
+  index: number,
+  direction: -1 | 1
+): T[] {
+  const next = [...items];
+  const target = index + direction;
+  if (index < 0 || index >= next.length || target < 0 || target >= next.length) {
+    return next;
+  }
+  const tmp = next[index];
+  next[index] = next[target];
+  next[target] = tmp;
+  return next;
+}
+
 export async function mergePdfDocuments(pdfBuffers: Uint8Array[]): Promise<Uint8Array> {
   const out = await PDFDocument.create();
   const targetWidth = 612;

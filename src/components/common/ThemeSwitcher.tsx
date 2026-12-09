@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Check, ChevronDown } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { getReadingModeMeta, READING_MODES } from '../../lib/themes';
+import { placePopover } from './popoverPlacement';
 
 interface ThemeSwitcherProps {
   compact?: boolean;
@@ -63,6 +64,7 @@ export const ThemeSwitcher: React.FC<ThemeSwitcherProps> = ({
 
       {open && (
         <div
+          ref={placePopover}
           className={`theme-switcher-menu ${
             align === 'left' ? 'theme-menu-left' : 'theme-menu-right'
           }`}

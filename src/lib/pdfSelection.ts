@@ -34,5 +34,32 @@ export function normalizedRectsFromRange(
       results.push({ x, y, width, height });
     }
   }
-  return results;
+  if (results.length <= 1) return results;
+
+  // Merge adjacent/overlapping clientRects on the same visual line for crisp alignment
+  results.sort((a, b) => (Math.abs(a.y - b.y) > 0.006 ? a.y - b.y : a.x - b.x));
+  const merged: NormalizedRect[] = [results[0]];
+  for (let i = 1; i < results.length; i++) {
+    const prev = merged[merged.length - 1];
+    const cur = results[i];
+    const sameLine =
+      Math.abs(cur.y - prev.y) < Math.max(prev.height, cur.height) * 0.45 &&
+      Math.abs(cur.height - prev.height) < Math.max(prev.height, cur.height) * 0.6;
+    const closeHorizontally = cur.x <= prev.x + prev.width + 0.015;
+    if (sameLine && closeHorizontally) {
+      const nextX = Math.min(prev.x, cur.x);
+      const nextY = Math.min(prev.y, cur.y);
+      const nextRight = Math.max(prev.x + prev.width, cur.x + cur.width);
+      const nextBottom = Math.max(prev.y + prev.height, cur.y + cur.height);
+      merged[merged.length - 1] = {
+        x: nextX,
+        y: nextY,
+        width: nextRight - nextX,
+        height: nextBottom - nextY,
+      };
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
 }

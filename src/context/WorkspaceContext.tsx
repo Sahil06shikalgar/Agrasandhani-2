@@ -18,31 +18,57 @@ import type {
   IdeaCard,
   InkStroke,
   JumpTarget,
+  LinkAnchor,
+  LinkEndpoint,
   MobileTab,
   NormalizedRect,
   NoteItem,
   PdfAnnotation,
+  Folder,
   Project,
   ProjectDocument,
   ShapeGeometry,
+  SpaceLink,
   StudioTab,
   SyncState,
   WorkspaceData,
+  ThoughtTrain,
   WorkspaceInkStroke,
 } from '../types/agrasandhani';
+import type { NoteInsertRequest } from '../types/acts';
 import {
   deletePdfBytes,
   ensureUserProjectsSeeded,
   isCloudSyncConfigured,
   LAYOUT_PREFIX,
   loadPdfBytes,
+  loadAllFolders,
+  loadUserFolders,
   loadUserProjects,
+  saveAllFolders,
   loadWorkspaceData,
   makeId,
   removeProjectRecord,
   savePdfBytes,
   saveWorkspaceData,
+  writeWorkspaceJournal,
 } from '../lib/storage';
+import { CANVAS_CENTER } from '../lib/canvasSize';
+import {
+  createSpaceLink,
+  endpointExists,
+  endpointLabel,
+  endpointsEqual,
+  findSpaceLink,
+  noteEndpoint,
+  pdfAnnotationEndpoint,
+  pdfAreaEndpoint,
+  refreshSpaceLinkStatuses,
+  remapSpaceLinks,
+  DEFAULT_LINK_COLOR,
+  DEFAULT_LINK_RELATION,
+  type CreateSpaceLinkOptions,
+} from '../lib/links';
 import { buildTextPdfBytes } from '../lib/sampleData';
 import { imageFileToPdfBytes, inspectPdfDocument } from '../lib/pdfStudio';
 import { useAuth } from './AuthContext';
@@ -78,6 +104,7 @@ export interface SaveExcerptInput {
 
 interface WorkspaceContextValue {
   projects: Project[];
+  folders: Folder[];
   isLoadingProjects: boolean;
   projectsError: string | null;
   activeWorkspace: WorkspaceData | null;
@@ -99,8 +126,38 @@ interface WorkspaceContextValue {
   studioInitialTab: StudioTab;
   openStudioTab: (tab: StudioTab) => void;
   citationToInsert: CitationToInsert | null;
+  importedProvenance: import('../lib/provenance').ProvenanceVerification | null;
   clearCitationToInsert: () => void;
   requestInsertCitationInNote: (citation: CitationToInsert) => void;
+  noteInsertRequest: NoteInsertRequest | null;
+  requestNoteInsert: (request: { html: string; noteId?: string }) => void;
+  clearNoteInsertRequest: () => void;
+  magicPencilActive: boolean;
+  setMagicPencilActive: React.Dispatch<React.SetStateAction<boolean>>;
+  pendingLinkSource: LinkEndpoint | null;
+  linkColor: string;
+  setLinkColor: React.Dispatch<React.SetStateAction<string>>;
+  linkRelation: string;
+  setLinkRelation: React.Dispatch<React.SetStateAction<string>>;
+  selectedSpaceLinkId: string | null;
+  setSelectedSpaceLinkId: React.Dispatch<React.SetStateAction<string | null>>;
+  beginLinkFrom: (endpoint: LinkEndpoint) => void;
+  cancelPendingLink: () => void;
+  completeLinkTo: (endpoint: LinkEndpoint) => SpaceLink | null;
+  handleEndpointTap: (endpoint: LinkEndpoint) => SpaceLink | null;
+  addSpaceLink: (
+    source: LinkEndpoint,
+    target: LinkEndpoint,
+    options?: CreateSpaceLinkOptions
+  ) => SpaceLink | null;
+  updateSpaceLink: (linkId: string, patch: Partial<SpaceLink>) => void;
+  deleteSpaceLink: (linkId: string) => void;
+  beginRelink: (link: SpaceLink) => void;
+  openEndpoint: (endpoint: LinkEndpoint) => void;
+  openSpaceLink: (linkId: string, fromEndpoint?: LinkEndpoint) => void;
+  createNoteFromEndpoint: (endpoint: LinkEndpoint) => NoteItem | null;
+  sendEndpointToNote: (endpoint: LinkEndpoint, noteId?: string) => SpaceLink | null;
+  sendEndpointToWorkspace: (endpoint: LinkEndpoint) => SpaceLink | null;
   canUndoAnnotation: boolean;
   canRedoAnnotation: boolean;
   undoAnnotation: () => void;
@@ -108,6 +165,14 @@ interface WorkspaceContextValue {
   refreshProjects: () => Promise<void>;
   createProject: (title: string, description: string) => Promise<Project>;
   renameProject: (projectId: string, title: string, description: string) => void;
+  createFolder: (name: string, parentId?: string | null) => Folder | null;
+  renameFolder: (folderId: string, name: string) => void;
+  deleteFolder: (folderId: string) => void;
+  moveFolder: (folderId: string, newParentId: string | null) => boolean;
+  moveProject: (projectId: string, folderId: string | null) => void;
+  joinThoughtTrain: (cardIdA: string, cardIdB: string) => void;
+  detachFromThoughtTrain: (cardId: string) => void;
+  setThoughtTrainColor: (trainId: string, color: HighlightColor) => void;
   duplicateProject: (projectId: string) => Promise<Project | null>;
   toggleArchiveProject: (projectId: string) => void;
   deleteProject: (projectId: string) => Promise<void>;
@@ -141,6 +206,7 @@ interface WorkspaceContextValue {
   addIdeaCard: (title: string, text: string, color?: HighlightColor) => IdeaCard | null;
   updateIdeaCard: (ideaId: string, patch: Partial<IdeaCard>) => void;
   deleteIdeaCard: (ideaId: string) => void;
+  tagCards: (excerptIds: string[], ideaIds: string[], tag: string) => void;
   arrangeWorkspaceSequentially: () => void;
   addConnection: (
     sourceItemId: string,
@@ -173,8 +239,9 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const { user } = useAuth();
+  const { user, settings } = useAuth();
   const [projects, setProjects] = useState<Project[]>([]);
+  const [folders, setFolders] = useState<Folder[]>([]);
   const [isLoadingProjects, setIsLoadingProjects] = useState(false);
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceData | null>(null);
@@ -197,12 +264,27 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     setStudioInitialTab(tab);
     setStudioOpenRequest(true);
   }, []);
+  const [importedProvenance, setImportedProvenance] = useState<
+    import('../lib/provenance').ProvenanceVerification | null
+  >(null);
   const [citationToInsert, setCitationToInsert] = useState<CitationToInsert | null>(
     null
   );
+  const [noteInsertRequest, setNoteInsertRequest] = useState<NoteInsertRequest | null>(
+    null
+  );
+  const [magicPencilActive, setMagicPencilActive] = useState(false);
+  const [pendingLinkSource, setPendingLinkSource] = useState<LinkEndpoint | null>(null);
+  const [linkColor, setLinkColor] = useState(DEFAULT_LINK_COLOR);
+  const [linkRelation, setLinkRelation] = useState<string>(DEFAULT_LINK_RELATION);
+  const [selectedSpaceLinkId, setSelectedSpaceLinkId] = useState<string | null>(null);
+  const [repairLinkId, setRepairLinkId] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<PdfAnnotation[][]>([]);
   const [redoStack, setRedoStack] = useState<PdfAnnotation[][]>([]);
   const saveTimerRef = useRef<number | null>(null);
+  const journalTimerRef = useRef<number | null>(null);
+  const lastJournalAtRef = useRef(0);
+  const latestWorkspaceRef = useRef<WorkspaceData | null>(null);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -218,9 +300,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   const refreshProjects = useCallback(async () => {
     if (!user) {
       setProjects([]);
+      setFolders([]);
       setActiveWorkspace(null);
       return;
     }
+    setFolders(loadUserFolders(user.id));
     setIsLoadingProjects(true);
     setProjectsError(null);
     try {
@@ -241,6 +325,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const commitWorkspaceImmediate = useCallback(
     (ws: WorkspaceData) => {
+      latestWorkspaceRef.current = ws;
       try {
         saveWorkspaceData(ws);
         setLastSavedAt(new Date().toISOString());
@@ -257,24 +342,70 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const scheduleWorkspaceSave = useCallback(
     (ws: WorkspaceData) => {
+      latestWorkspaceRef.current = ws;
       setSyncState('saving');
+      // Crash-safe journal first (synchronous, throttled to 250ms): if the
+      // app is killed inside the debounce window below, loadWorkspaceData
+      // recovers this journaled state on next launch — on every platform.
+      const now = Date.now();
+      if (now - lastJournalAtRef.current >= 250) {
+        lastJournalAtRef.current = now;
+        writeWorkspaceJournal(ws, now);
+      } else {
+        if (journalTimerRef.current) {
+          window.clearTimeout(journalTimerRef.current);
+        }
+        journalTimerRef.current = window.setTimeout(() => {
+          journalTimerRef.current = null;
+          lastJournalAtRef.current = Date.now();
+          writeWorkspaceJournal(ws, Date.now());
+        }, 250);
+      }
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
         commitWorkspaceImmediate(ws);
       }, 420);
     },
     [commitWorkspaceImmediate]
   );
 
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (journalTimerRef.current) {
+      window.clearTimeout(journalTimerRef.current);
+      journalTimerRef.current = null;
+    }
+    const ws = latestWorkspaceRef.current;
+    if (ws) {
+      commitWorkspaceImmediate(ws);
+    }
+  }, [commitWorkspaceImmediate]);
+
+  // Flush pending edits the moment the app is backgrounded, hidden, or
+  // closed — covers iOS/Android app switcher kills, browser tab close,
+  // and desktop window close. pagehide is the reliable unload signal
+  // on iOS Safari/WKWebView; visibilitychange covers backgrounding.
   useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
-      }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingSave();
     };
-  }, []);
+    const onPageHide = () => flushPendingSave();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+      flushPendingSave();
+    };
+  }, [flushPendingSave]);
 
   const createProject = useCallback(
     async (title: string, description: string) => {
@@ -309,6 +440,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         excerpts: [],
         ideas: [],
         connections: [],
+        links: [],
         notes: [defaultNote],
         comments: [],
       });
@@ -337,6 +469,200 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     },
     [activeWorkspace, commitWorkspaceImmediate]
+  );
+
+  const persistFolders = useCallback(
+    (nextMine: Folder[]) => {
+      setFolders(nextMine);
+      if (!user) return;
+      saveAllFolders([
+        ...loadAllFolders().filter((f) => f.ownerId !== user.id),
+        ...nextMine,
+      ]);
+    },
+    [user]
+  );
+
+  const createFolder = useCallback(
+    (name: string, parentId: string | null = null): Folder | null => {
+      if (!user) return null;
+      const folder: Folder = {
+        id: makeId('folder'),
+        ownerId: user.id,
+        name: name.trim() || 'New Folder',
+        parentId,
+        createdAt: new Date().toISOString(),
+      };
+      persistFolders([...folders.filter((f) => f.id !== folder.id), folder]);
+      return folder;
+    },
+    [user, folders, persistFolders]
+  );
+
+  const renameFolder = useCallback(
+    (folderId: string, name: string) => {
+      if (!user) return;
+      const next = folders.map((f) =>
+        f.id === folderId ? { ...f, name: name.trim() || f.name } : f
+      );
+      persistFolders(next);
+    },
+    [user, folders, persistFolders]
+  );
+
+  const moveProject = useCallback(
+    (projectId: string, folderId: string | null) => {
+      const ws = loadWorkspaceData(projectId);
+      if (!ws) return;
+      if ((ws.project.folderId ?? null) === folderId) return;
+      const now = new Date().toISOString();
+      const updated: WorkspaceData = {
+        ...ws,
+        project: { ...ws.project, folderId, updatedAt: now },
+      };
+      commitWorkspaceImmediate(updated);
+      if (activeWorkspace?.project.id === projectId) {
+        setActiveWorkspace(updated);
+      }
+    },
+    [activeWorkspace, commitWorkspaceImmediate]
+  );
+
+  const deleteFolder = useCallback(
+    (folderId: string) => {
+      if (!user) return;
+      const folder = folders.find((f) => f.id === folderId);
+      if (!folder) return;
+      const parentId = folder.parentId ?? null;
+      // Children and projects move up to the parent — never deleted.
+      const next = folders
+        .filter((f) => f.id !== folderId)
+        .map((f) => (f.parentId === folderId ? { ...f, parentId } : f));
+      persistFolders(next);
+      for (const proj of projects) {
+        if ((proj.folderId ?? null) === folderId) {
+          moveProject(proj.id, parentId);
+        }
+      }
+    },
+    [user, folders, projects, persistFolders, moveProject]
+  );
+
+  const moveFolder = useCallback(
+    (folderId: string, newParentId: string | null): boolean => {
+      if (!user) return false;
+      // Cycle protection: walk ancestors of the new parent.
+      let cursor: string | null = newParentId;
+      const byId = new Map(folders.map((f) => [f.id, f]));
+      while (cursor) {
+        if (cursor === folderId) return false;
+        cursor = byId.get(cursor)?.parentId ?? null;
+      }
+      const next = folders.map((f) =>
+        f.id === folderId ? { ...f, parentId: newParentId } : f
+      );
+      persistFolders(next);
+      return true;
+    },
+    [user, folders, persistFolders]
+  );
+
+
+  const commitThoughtTrainUpdate = useCallback(
+    (updated: WorkspaceData) => {
+      latestWorkspaceRef.current = updated;
+      setActiveWorkspace(updated);
+      scheduleWorkspaceSave(updated);
+    },
+    [scheduleWorkspaceSave]
+  );
+
+  const joinThoughtTrain = useCallback(
+    (cardIdA: string, cardIdB: string) => {
+      if (!activeWorkspace || cardIdA === cardIdB) return;
+      const ws = latestWorkspaceRef.current ?? activeWorkspace;
+      const chainOf = (id: string) =>
+        ws.excerpts.find((c) => c.id === id)?.chainId ??
+        ws.ideas.find((c) => c.id === id)?.chainId ??
+        null;
+      const ca = chainOf(cardIdA);
+      const cb = chainOf(cardIdB);
+      let trains: ThoughtTrain[] = [...(ws.thoughtTrains ?? [])];
+      let targetId: string;
+      if (ca && cb && ca !== cb) {
+        // Merge B's train into A's.
+        targetId = ca;
+        trains = trains.filter((tr) => tr.id !== cb);
+      } else if (ca || cb) {
+        targetId = (ca ?? cb) as string;
+        if (!trains.some((tr) => tr.id === targetId)) {
+          trains.push({ id: targetId, color: 'blue', createdAt: new Date().toISOString() });
+        }
+      } else {
+        const colors: HighlightColor[] = ['blue', 'green', 'pink', 'yellow'];
+        targetId = makeId('train');
+        trains.push({
+          id: targetId,
+          color: colors[trains.length % colors.length],
+          createdAt: new Date().toISOString(),
+        });
+      }
+      const assign = (cardId: string) => cardId;
+      const updated: WorkspaceData = {
+        ...ws,
+        thoughtTrains: trains,
+        excerpts: ws.excerpts.map((c) =>
+          c.id === cardIdA || c.id === cardIdB || (cb && ca && c.chainId === cb)
+            ? { ...c, chainId: targetId }
+            : c
+        ),
+        ideas: ws.ideas.map((c) =>
+          c.id === cardIdA || c.id === cardIdB || (cb && ca && c.chainId === cb)
+            ? { ...c, chainId: targetId }
+            : c
+        ),
+      };
+      void assign;
+      commitThoughtTrainUpdate(updated);
+    },
+    [activeWorkspace, commitThoughtTrainUpdate]
+  );
+
+  const detachFromThoughtTrain = useCallback(
+    (cardId: string) => {
+      if (!activeWorkspace) return;
+      const ws = latestWorkspaceRef.current ?? activeWorkspace;
+      const chainId =
+        ws.excerpts.find((c) => c.id === cardId)?.chainId ??
+        ws.ideas.find((c) => c.id === cardId)?.chainId ??
+        null;
+      if (!chainId) return;
+      let excerpts = ws.excerpts.map((c) => (c.id === cardId ? { ...c, chainId: null } : c));
+      let ideas = ws.ideas.map((c) => (c.id === cardId ? { ...c, chainId: null } : c));
+      let trains = [...(ws.thoughtTrains ?? [])];
+      const remaining =
+        excerpts.filter((c) => c.chainId === chainId).length +
+        ideas.filter((c) => c.chainId === chainId).length;
+      if (remaining < 2) {
+        excerpts = excerpts.map((c) => (c.chainId === chainId ? { ...c, chainId: null } : c));
+        ideas = ideas.map((c) => (c.chainId === chainId ? { ...c, chainId: null } : c));
+        trains = trains.filter((tr) => tr.id !== chainId);
+      }
+      commitThoughtTrainUpdate({ ...ws, excerpts, ideas, thoughtTrains: trains });
+    },
+    [activeWorkspace, commitThoughtTrainUpdate]
+  );
+
+  const setThoughtTrainColor = useCallback(
+    (trainId: string, color: HighlightColor) => {
+      if (!activeWorkspace) return;
+      const base = latestWorkspaceRef.current ?? activeWorkspace;
+      const trains = (base.thoughtTrains ?? []).map((tr) =>
+        tr.id === trainId ? { ...tr, color } : tr
+      );
+      commitThoughtTrainUpdate({ ...base, thoughtTrains: trains });
+    },
+    [activeWorkspace, commitThoughtTrainUpdate]
   );
 
   const duplicateProject = useCallback(
@@ -377,33 +703,69 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         updatedAt: now,
       };
 
+      const annMap = new Map<string, string>();
+      const excerptMap = new Map<string, string>();
+      const ideaMap = new Map<string, string>();
+      const noteMap = new Map<string, string>();
       const cloned: WorkspaceData = {
         project: newProj,
         documents: newDocs,
-        annotations: ws.annotations.map((ann) => ({
-          ...ann,
-          id: makeId('ann'),
-          documentId: docMap.get(ann.documentId) ?? ann.documentId,
-        })),
-        excerpts: ws.excerpts.map((ex) => ({
-          ...ex,
-          id: makeId('ex'),
-          projectId: newProjId,
-          documentId: docMap.get(ex.documentId) ?? ex.documentId,
-        })),
-        ideas: ws.ideas.map((idea) => ({
-          ...idea,
-          id: makeId('idea'),
-          projectId: newProjId,
-        })),
+        annotations: ws.annotations.map((ann) => {
+          const id = makeId('ann');
+          annMap.set(ann.id, id);
+          return {
+            ...ann,
+            id,
+            documentId: docMap.get(ann.documentId) ?? ann.documentId,
+          };
+        }),
+        excerpts: ws.excerpts.map((ex) => {
+          const id = makeId('ex');
+          excerptMap.set(ex.id, id);
+          return {
+            ...ex,
+            id,
+            projectId: newProjId,
+            documentId: docMap.get(ex.documentId) ?? ex.documentId,
+            annotationId: ex.annotationId
+              ? annMap.get(ex.annotationId) ?? ex.annotationId
+              : undefined,
+          };
+        }),
+        ideas: ws.ideas.map((idea) => {
+          const id = makeId('idea');
+          ideaMap.set(idea.id, id);
+          return {
+            ...idea,
+            id,
+            projectId: newProjId,
+          };
+        }),
         connections: [],
-        notes: ws.notes.map((n) => ({
-          ...n,
-          id: makeId('note'),
-          projectId: newProjId,
-        })),
+        links: remapSpaceLinks(
+          ws.links,
+          {
+            documents: docMap,
+            annotations: annMap,
+            excerpts: excerptMap,
+            ideas: ideaMap,
+            notes: noteMap,
+          },
+          newProjId
+        ),
+        notes: ws.notes.map((n) => {
+          const id = makeId('note');
+          noteMap.set(n.id, id);
+          return {
+            ...n,
+            id,
+            projectId: newProjId,
+          };
+        }),
         comments: [],
       };
+      // Note ids were minted above; remap link note endpoints through them.
+      cloned.links = remapSpaceLinks(cloned.links, { notes: noteMap }, newProjId);
 
       commitWorkspaceImmediate(cloned);
       return newProj;
@@ -462,6 +824,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       setActiveWorkspace(updated);
       setActiveDocumentId(updated.documents[0]?.id ?? null);
       setActiveNoteId(updated.notes[0]?.id ?? null);
+      setPendingLinkSource(null);
+      setRepairLinkId(null);
+      setSelectedSpaceLinkId(null);
       setUndoStack([]);
       setRedoStack([]);
       setJumpTarget(null);
@@ -471,11 +836,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const closeProject = useCallback(() => {
+    flushPendingSave();
+    setPendingLinkSource(null);
+    setRepairLinkId(null);
+    setSelectedSpaceLinkId(null);
+    setMagicPencilActive(false);
     setActiveWorkspace(null);
     setActiveDocumentId(null);
     setActiveNoteId(null);
     setJumpTarget(null);
-  }, []);
+  }, [flushPendingSave]);
 
   const searchAllProjects = useCallback(
     (query: string): GlobalSearchResult[] => {
@@ -599,18 +969,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       layout = undefined;
     }
 
-    return JSON.stringify(
-      {
-        format: 'agrasandhani-project-package-v2',
-        exportedAt: new Date().toISOString(),
-        workspace: ws,
-        pdfFiles,
-        layout,
-      },
-      null,
-      2
-    );
-  }, []);
+    const payload: Record<string, unknown> = {
+      format: 'agrasandhani-project-package-v2',
+      exportedAt: new Date().toISOString(),
+      workspace: ws,
+      pdfFiles,
+      layout,
+    };
+    if (settings.embedProvenance && user) {
+      const { embedProvenanceInPackage } = await import('../lib/provenance');
+      const embedded = embedProvenanceInPackage(payload, {
+        user,
+        mode: settings.provenanceIdMode ?? 'hash',
+        appName: settings.displayName,
+      });
+      return JSON.stringify(embedded, null, 2);
+    }
+    return JSON.stringify(payload, null, 2);
+  }, [settings.embedProvenance, settings.provenanceIdMode, settings.displayName, user]);
 
   const importProjectPackage = useCallback(
     async (rawJson: string) => {
@@ -623,6 +999,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       const incoming = parsed?.workspace;
       if (!incoming?.project?.title) {
         throw new Error('Invalid Agrasandhani project package file.');
+      }
+      try {
+        const { verifyPackageJson } = await import('../lib/provenance');
+        setImportedProvenance(verifyPackageJson(rawJson));
+      } catch {
+        setImportedProvenance(null);
       }
 
       const fromBase64 = (b64: string): Uint8Array => {
@@ -640,6 +1022,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       const annMap = new Map<string, string>();
       const excerptMap = new Map<string, string>();
       const ideaMap = new Map<string, string>();
+      const noteMap = new Map<string, string>();
 
       const newDocs: ProjectDocument[] = [];
       for (const doc of incoming.documents ?? []) {
@@ -720,9 +1103,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         docMap.forEach((nextId, prevId) => {
           html = html.split(`data-doc-id="${prevId}"`).join(`data-doc-id="${nextId}"`);
         });
+        const newId = makeId('note');
+        noteMap.set(note.id, newId);
         return {
           ...note,
-          id: makeId('note'),
+          id: newId,
           projectId: newProjId,
           richTextContent: html,
         };
@@ -746,6 +1131,17 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         excerpts: newExcerpts,
         ideas: newIdeas,
         connections: newConnections,
+        links: remapSpaceLinks(
+          incoming.links,
+          {
+            documents: docMap,
+            annotations: annMap,
+            excerpts: excerptMap,
+            ideas: ideaMap,
+            notes: noteMap,
+          },
+          newProjId
+        ),
         notes: newNotes,
       };
 
@@ -1103,8 +1499,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         comment: input.comment?.trim() ?? '',
         annotationId: input.annotationId,
         sourcePosition: { rects: input.rects ?? [] },
-        canvasX: input.canvasX ?? 40 + (count % 3) * 310,
-        canvasY: input.canvasY ?? 40 + Math.floor(count / 3) * 210,
+        canvasX: input.canvasX ?? CANVAS_CENTER - 300 + (count % 3) * 310,
+        canvasY: input.canvasY ?? CANVAS_CENTER - 220 + Math.floor(count / 3) * 210,
         canvasWidth: 280,
         createdAt: new Date().toISOString(),
       };
@@ -1148,41 +1544,40 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     const colWidth = 280;
     const colGap = 28;
     const rowGap = 24;
-    const margin = 24;
-    const colHeights = Array<number>(cols).fill(24);
+    const marginX = CANVAS_CENTER - 310;
+    const margin = CANVAS_CENTER - 220;
 
-    const place = (height: number) => {
-      let bestCol = 0;
-      for (let c = 1; c < cols; c++) {
-        if (colHeights[c] < colHeights[bestCol]) bestCol = c;
-      }
-      const x = margin + bestCol * (colWidth + colGap);
-      const y = colHeights[bestCol];
-      colHeights[bestCol] = y + height + rowGap;
-      return { x, y };
-    };
-
-    const sortedExcerpts = [...activeWorkspace.excerpts].sort((a, b) => {
-      const cmp = a.documentTitle.localeCompare(b.documentTitle);
-      if (cmp !== 0) return cmp;
-      if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
-      return a.createdAt.localeCompare(b.createdAt);
-    });
+    const allCards = [
+      ...activeWorkspace.excerpts.map((ex) => ({
+        kind: 'excerpt' as const,
+        id: ex.id,
+        createdAt: ex.createdAt,
+        height: ex.canvasHeight ?? (ex.imageDataUrl ? 230 : 185),
+      })),
+      ...activeWorkspace.ideas.map((idea) => ({
+        kind: 'idea' as const,
+        id: idea.id,
+        createdAt: idea.createdAt,
+        height: idea.canvasHeight ?? 150,
+      })),
+    ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
     const excerptPos = new Map<string, { x: number; y: number }>();
-    sortedExcerpts.forEach((ex) => {
-      const h = ex.canvasHeight ?? (ex.imageDataUrl ? 230 : 185);
-      excerptPos.set(ex.id, place(h));
-    });
-
-    const sortedIdeas = [...activeWorkspace.ideas].sort((a, b) =>
-      a.createdAt.localeCompare(b.createdAt)
-    );
     const ideaPos = new Map<string, { x: number; y: number }>();
-    sortedIdeas.forEach((idea) => {
-      const h = idea.canvasHeight ?? 150;
-      ideaPos.set(idea.id, place(h));
-    });
+
+    let rowY = margin;
+    for (let i = 0; i < allCards.length; i += cols) {
+      const row = allCards.slice(i, i + cols);
+      let maxRowH = 0;
+      row.forEach((card, colIdx) => {
+        const x = marginX + colIdx * (colWidth + colGap);
+        const pos = { x, y: rowY };
+        if (card.kind === 'excerpt') excerptPos.set(card.id, pos);
+        else ideaPos.set(card.id, pos);
+        if (card.height > maxRowH) maxRowH = card.height;
+      });
+      rowY += maxRowH + rowGap;
+    }
 
     const updated: WorkspaceData = {
       ...activeWorkspace,
@@ -1234,8 +1629,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         title: title.trim() || 'Idea',
         text: text.trim(),
         color,
-        canvasX: 360 + (count % 2) * 290,
-        canvasY: 60 + Math.floor(count / 2) * 190,
+        canvasX: CANVAS_CENTER - 300 + (count % 2) * 290,
+        canvasY: CANVAS_CENTER - 220 + Math.floor(count / 2) * 190,
         canvasWidth: 260,
         createdAt: now,
         updatedAt: now,
@@ -1277,6 +1672,30 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         ideas: activeWorkspace.ideas.filter((i) => i.id !== ideaId),
         connections: activeWorkspace.connections.filter(
           (c) => c.sourceItemId !== ideaId && c.targetItemId !== ideaId
+        ),
+      };
+      setActiveWorkspace(updated);
+      scheduleWorkspaceSave(updated);
+    },
+    [activeWorkspace, scheduleWorkspaceSave]
+  );
+
+  const tagCards = useCallback(
+    (excerptIds: string[], ideaIds: string[], tag: string) => {
+      if (!activeWorkspace) return;
+      const clean = tag.trim();
+      if (!clean) return;
+      const exSet = new Set(excerptIds);
+      const ideaSet = new Set(ideaIds);
+      const withTag = (tags?: string[]): string[] =>
+        Array.from(new Set([...(tags ?? []), clean]));
+      const updated: WorkspaceData = {
+        ...activeWorkspace,
+        excerpts: activeWorkspace.excerpts.map((ex) =>
+          exSet.has(ex.id) ? { ...ex, tags: withTag(ex.tags) } : ex
+        ),
+        ideas: activeWorkspace.ideas.map((idea) =>
+          ideaSet.has(idea.id) ? { ...idea, tags: withTag(idea.tags) } : idea
         ),
       };
       setActiveWorkspace(updated);
@@ -1428,6 +1847,573 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     setCitationToInsert(null);
   }, []);
 
+  const requestNoteInsert = useCallback(
+    (request: { html: string; noteId?: string }) => {
+      setNoteInsertRequest({ ...request, id: makeId('insert') });
+      setDesktopRightTab('notes');
+      setMobileTab('notes');
+    },
+    []
+  );
+
+  const clearNoteInsertRequest = useCallback(() => {
+    setNoteInsertRequest(null);
+  }, []);
+
+  const escapeLinkHtml = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const getLatestWorkspace = useCallback((): WorkspaceData | null => {
+    return latestWorkspaceRef.current ?? activeWorkspace;
+  }, [activeWorkspace]);
+
+  const commitLinkWorkspace = useCallback(
+    (updated: WorkspaceData) => {
+      setActiveWorkspace(updated);
+      scheduleWorkspaceSave(updated);
+    },
+    [scheduleWorkspaceSave]
+  );
+
+  const addSpaceLink = useCallback(
+    (
+      source: LinkEndpoint,
+      target: LinkEndpoint,
+      options?: CreateSpaceLinkOptions
+    ): SpaceLink | null => {
+      const base = getLatestWorkspace();
+      if (!base) return null;
+      const relation = options?.relation ?? linkRelation;
+      const existing = findSpaceLink(base.links ?? [], source, target, relation);
+      if (existing) {
+        setSelectedSpaceLinkId(existing.id);
+        return existing;
+      }
+      const created = createSpaceLink(source, target, {
+        ...options,
+        id: options?.id ?? makeId('slink'),
+        projectId: base.project.id,
+        relation,
+        color: options?.color ?? linkColor,
+      });
+      if (!created) return null;
+      const now = new Date().toISOString();
+      const candidate: WorkspaceData = {
+        ...base,
+        links: [...(base.links ?? []), created],
+        project: { ...base.project, updatedAt: now },
+      };
+      candidate.links = refreshSpaceLinkStatuses(candidate.links, candidate, now);
+      commitLinkWorkspace(candidate);
+      setSelectedSpaceLinkId(created.id);
+      return created;
+    },
+    [commitLinkWorkspace, getLatestWorkspace, linkColor, linkRelation]
+  );
+
+  const beginLinkFrom = useCallback((endpoint: LinkEndpoint) => {
+    setPendingLinkSource(endpoint);
+    setRepairLinkId(null);
+    setMagicPencilActive(true);
+  }, []);
+
+  const cancelPendingLink = useCallback(() => {
+    setPendingLinkSource(null);
+    setRepairLinkId(null);
+  }, []);
+
+  const completeLinkTo = useCallback(
+    (endpoint: LinkEndpoint): SpaceLink | null => {
+      const base = getLatestWorkspace();
+      if (!base || !pendingLinkSource) return null;
+      if (endpointsEqual(pendingLinkSource, endpoint)) return null;
+
+      if (repairLinkId) {
+        const idx = (base.links ?? []).findIndex((l) => l.id === repairLinkId);
+        if (idx === -1) {
+          setRepairLinkId(null);
+          setPendingLinkSource(null);
+          return null;
+        }
+        const current = base.links![idx];
+        const replacesSource = endpointsEqual(pendingLinkSource, current.source);
+        const updatedLink: SpaceLink = {
+          ...current,
+          source: replacesSource ? endpoint : current.source,
+          target: replacesSource ? current.target : endpoint,
+          updatedAt: new Date().toISOString(),
+        };
+        const candidate: WorkspaceData = {
+          ...base,
+          links: (base.links ?? []).map((l, i) => (i === idx ? updatedLink : l)),
+        };
+        candidate.links = refreshSpaceLinkStatuses(
+          candidate.links,
+          candidate,
+          updatedLink.updatedAt
+        );
+        commitLinkWorkspace(candidate);
+        setSelectedSpaceLinkId(updatedLink.id);
+        setRepairLinkId(null);
+        setPendingLinkSource(null);
+        return updatedLink;
+      }
+
+      const created = addSpaceLink(pendingLinkSource, endpoint);
+      setPendingLinkSource(null);
+      return created;
+    },
+    [addSpaceLink, commitLinkWorkspace, getLatestWorkspace, pendingLinkSource, repairLinkId]
+  );
+
+  const handleEndpointTap = useCallback(
+    (endpoint: LinkEndpoint): SpaceLink | null => {
+      if (pendingLinkSource) {
+        return completeLinkTo(endpoint);
+      }
+      beginLinkFrom(endpoint);
+      return null;
+    },
+    [beginLinkFrom, completeLinkTo, pendingLinkSource]
+  );
+
+  const updateSpaceLink = useCallback(
+    (linkId: string, patch: Partial<SpaceLink>) => {
+      const base = getLatestWorkspace();
+      if (!base) return;
+      const now = new Date().toISOString();
+      const candidate: WorkspaceData = {
+        ...base,
+        links: (base.links ?? []).map((l) =>
+          l.id === linkId ? { ...l, ...patch, updatedAt: now } : l
+        ),
+        project: { ...base.project, updatedAt: now },
+      };
+      candidate.links = refreshSpaceLinkStatuses(candidate.links, candidate, now);
+      commitLinkWorkspace(candidate);
+    },
+    [commitLinkWorkspace, getLatestWorkspace]
+  );
+
+  const deleteSpaceLink = useCallback(
+    (linkId: string) => {
+      const base = getLatestWorkspace();
+      if (!base) return;
+      const candidate: WorkspaceData = {
+        ...base,
+        links: (base.links ?? []).filter((l) => l.id !== linkId),
+        project: { ...base.project, updatedAt: new Date().toISOString() },
+      };
+      commitLinkWorkspace(candidate);
+      setSelectedSpaceLinkId((prev) => (prev === linkId ? null : prev));
+    },
+    [commitLinkWorkspace, getLatestWorkspace]
+  );
+
+  const beginRelink = useCallback(
+    (link: SpaceLink) => {
+      const base = getLatestWorkspace();
+      const sourceOk = base ? endpointExists(base, link.source) : false;
+      const targetOk = base ? endpointExists(base, link.target) : false;
+      const validEndpoint =
+        sourceOk && !targetOk
+          ? link.source
+          : targetOk && !sourceOk
+            ? link.target
+            : link.source;
+      setPendingLinkSource(validEndpoint);
+      setRepairLinkId(link.id);
+      setSelectedSpaceLinkId(link.id);
+      setLinkColor(link.color || DEFAULT_LINK_COLOR);
+      setLinkRelation(link.relation || DEFAULT_LINK_RELATION);
+      setMagicPencilActive(true);
+    },
+    [getLatestWorkspace]
+  );
+
+  const openEndpoint = useCallback(
+    (endpoint: LinkEndpoint) => {
+      const base = getLatestWorkspace();
+      switch (endpoint.kind) {
+        case 'pdf-annotation': {
+          const annId = endpoint.annotationId ?? endpoint.id;
+          const ann = base?.annotations.find((a) => a.id === annId);
+          const docId = endpoint.documentId ?? ann?.documentId;
+          const page = endpoint.pageNumber ?? ann?.pageNumber ?? 1;
+          if (docId) jumpToLocation(docId, page, annId);
+          return;
+        }
+        case 'pdf-page':
+        case 'pdf-area': {
+          if (endpoint.documentId) {
+            jumpToLocation(endpoint.documentId, endpoint.pageNumber ?? 1);
+          }
+          return;
+        }
+        case 'excerpt-card':
+        case 'idea-card': {
+          setDesktopRightTab('workspace');
+          setMobileTab('workspace');
+          const dispatchFocus = () =>
+            window.dispatchEvent(
+              new CustomEvent('agrasandhani:focus-card', {
+                detail: { cardId: endpoint.cardId ?? endpoint.id },
+              })
+            );
+          dispatchFocus();
+          window.setTimeout(dispatchFocus, 80);
+          window.setTimeout(dispatchFocus, 220);
+          return;
+        }
+        case 'note':
+        case 'note-block': {
+          const noteId =
+            endpoint.noteId ?? endpoint.id.split(':')[0] ?? null;
+          if (noteId) setActiveNoteId(noteId);
+          setDesktopRightTab('notes');
+          setMobileTab('notes');
+          const dispatchBlock = () =>
+            window.dispatchEvent(
+              new CustomEvent('agrasandhani:open-note-block', {
+                detail: { noteId, blockId: endpoint.blockId },
+              })
+            );
+          dispatchBlock();
+          window.setTimeout(dispatchBlock, 80);
+          window.setTimeout(dispatchBlock, 220);
+          return;
+        }
+        case 'court-case':
+        case 'act-section': {
+          if (endpoint.url) {
+            window.open(endpoint.url, '_blank', 'noopener,noreferrer');
+          }
+          return;
+        }
+        default:
+          return;
+      }
+    },
+    [getLatestWorkspace, jumpToLocation]
+  );
+
+  const openSpaceLink = useCallback(
+    (linkId: string, fromEndpoint?: LinkEndpoint) => {
+      const base = getLatestWorkspace();
+      const link = (base?.links ?? []).find((l) => l.id === linkId);
+      if (!link) return;
+      setSelectedSpaceLinkId(link.id);
+      if (fromEndpoint && endpointsEqual(fromEndpoint, link.source)) {
+        openEndpoint(link.target);
+      } else if (fromEndpoint && endpointsEqual(fromEndpoint, link.target)) {
+        openEndpoint(link.source);
+      } else {
+        openEndpoint(link.target);
+      }
+    },
+    [getLatestWorkspace, openEndpoint]
+  );
+
+  const createNoteFromEndpointInternal = useCallback(
+    (endpoint: LinkEndpoint): { note: NoteItem; link: SpaceLink | null } | null => {
+      const base = getLatestWorkspace();
+      if (!base) return null;
+      if (endpoint.kind === 'note' || endpoint.kind === 'note-block') {
+        const noteId = endpoint.noteId ?? endpoint.id.split(':')[0];
+        const existing = base.notes.find((n) => n.id === noteId) ?? null;
+        if (existing) {
+          openEndpoint(endpoint);
+          return { note: existing, link: null };
+        }
+        return null;
+      }
+      const now = new Date().toISOString();
+      const noteId = makeId('note');
+      const linkId = makeId('slink');
+      const title = (endpointLabel(endpoint) || 'Linked note').slice(0, 80);
+      const note: NoteItem = {
+        id: noteId,
+        projectId: base.project.id,
+        folder: 'General',
+        title,
+        richTextContent:
+          `<h1>${escapeLinkHtml(title)}</h1>` +
+          (endpoint.snapshotText
+            ? `<blockquote>${escapeLinkHtml(endpoint.snapshotText)}</blockquote>`
+            : '') +
+          `<p><button type="button" class="space-link-pill excerpt-link-pill" contenteditable="false" data-space-link-id="${linkId}" data-endpoint-kind="${escapeLinkHtml(endpoint.kind)}" data-endpoint-id="${escapeLinkHtml(endpoint.id)}">★ ${escapeLinkHtml(title)}</button> </p><p><br></p>`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const link = createSpaceLink(endpoint, noteEndpoint(note), {
+        id: linkId,
+        projectId: base.project.id,
+        relation: linkRelation,
+        color: linkColor,
+        now,
+      });
+      const candidate: WorkspaceData = {
+        ...base,
+        notes: [...base.notes, note],
+        links: link
+          ? refreshSpaceLinkStatuses([...(base.links ?? []), link], base, now)
+          : base.links ?? [],
+        project: { ...base.project, updatedAt: now },
+      };
+      candidate.links = refreshSpaceLinkStatuses(candidate.links, candidate, now);
+      commitLinkWorkspace(candidate);
+      setActiveNoteId(noteId);
+      setDesktopRightTab('notes');
+      setMobileTab('notes');
+      setSelectedSpaceLinkId(link?.id ?? null);
+      return { note, link };
+    },
+    [
+      commitLinkWorkspace,
+      getLatestWorkspace,
+      linkColor,
+      linkRelation,
+      openEndpoint,
+    ]
+  );
+
+  const createNoteFromEndpoint = useCallback(
+    (endpoint: LinkEndpoint): NoteItem | null => {
+      return createNoteFromEndpointInternal(endpoint)?.note ?? null;
+    },
+    [createNoteFromEndpointInternal]
+  );
+
+  const sendEndpointToNote = useCallback(
+    (endpoint: LinkEndpoint, noteId?: string): SpaceLink | null => {
+      const base = getLatestWorkspace();
+      if (!base) return null;
+      if (endpoint.kind === 'note' || endpoint.kind === 'note-block') {
+        openEndpoint(endpoint);
+        return null;
+      }
+      const targetNote =
+        base.notes.find((n) => n.id === noteId) ??
+        base.notes.find((n) => n.id === activeNoteId) ??
+        base.notes[0] ??
+        null;
+      if (!targetNote) {
+        return createNoteFromEndpointInternal(endpoint)?.link ?? null;
+      }
+      const link = addSpaceLink(endpoint, noteEndpoint(targetNote));
+      if (!link) return null;
+      setActiveNoteId(targetNote.id);
+      const pill =
+        `<button type="button" class="space-link-pill excerpt-link-pill" contenteditable="false" data-space-link-id="${link.id}" data-endpoint-kind="${escapeLinkHtml(endpoint.kind)}" data-endpoint-id="${escapeLinkHtml(endpoint.id)}">★ ${escapeLinkHtml(endpointLabel(endpoint))}</button><span> </span>`;
+      requestNoteInsert({ html: pill, noteId: targetNote.id });
+      return link;
+    },
+    [
+      activeNoteId,
+      addSpaceLink,
+      createNoteFromEndpointInternal,
+      getLatestWorkspace,
+      openEndpoint,
+      requestNoteInsert,
+    ]
+  );
+
+  const sendEndpointToWorkspace = useCallback(
+    (endpoint: LinkEndpoint): SpaceLink | null => {
+      const base = getLatestWorkspace();
+      if (!base) return null;
+      if (endpoint.kind === 'excerpt-card' || endpoint.kind === 'idea-card') {
+        openEndpoint(endpoint);
+        return null;
+      }
+
+      const now = new Date().toISOString();
+      const count = base.excerpts.length + base.ideas.length;
+      const canvasX = CANVAS_CENTER - 300 + (count % 2) * 290;
+      const canvasY = CANVAS_CENTER - 220 + Math.floor(count / 2) * 190;
+
+      let updated: WorkspaceData | null = null;
+      let cardId: string | null = null;
+      let cardEndpoint: LinkEndpoint | null = null;
+
+      if (endpoint.kind === 'pdf-annotation') {
+        const annId = endpoint.annotationId ?? endpoint.id;
+        const ann = base.annotations.find((a) => a.id === annId);
+        if (!ann) return null;
+        const existing = base.excerpts.find((ex) => ex.annotationId === ann.id);
+        if (existing) {
+          const link = addSpaceLink(endpoint, {
+            kind: 'excerpt-card',
+            id: existing.id,
+            cardId: existing.id,
+            documentId: existing.documentId,
+            pageNumber: existing.pageNumber,
+            annotationId: existing.annotationId,
+            label: `${existing.documentTitle} · p. ${existing.pageNumber}`,
+            snapshotText: existing.text,
+            snapshotRects: existing.sourcePosition.rects,
+          });
+          openEndpoint(link?.target ?? endpoint);
+          return link;
+        }
+        const excerpt: ExcerptCard = {
+          id: makeId('ex'),
+          projectId: base.project.id,
+          documentId: ann.documentId,
+          documentTitle:
+            base.documents.find((d) => d.id === ann.documentId)?.title ??
+            endpointLabel(endpoint),
+          pageNumber: ann.pageNumber,
+          text: ann.selectedText || ann.comment || endpointLabel(endpoint),
+          surroundingContext: ann.surroundingContext,
+          color: ann.color,
+          comment: ann.comment,
+          annotationId: ann.id,
+          sourcePosition: { rects: ann.position.rects },
+          canvasX,
+          canvasY,
+          canvasWidth: 280,
+          createdAt: now,
+        };
+        cardId = excerpt.id;
+        cardEndpoint = pdfAnnotationEndpoint(ann).kind === 'pdf-annotation'
+          ? {
+              kind: 'excerpt-card',
+              id: excerpt.id,
+              cardId: excerpt.id,
+              documentId: excerpt.documentId,
+              pageNumber: excerpt.pageNumber,
+              annotationId: excerpt.annotationId,
+              label: `${excerpt.documentTitle} · p. ${excerpt.pageNumber}`,
+              snapshotText: excerpt.text,
+              snapshotRects: excerpt.sourcePosition.rects,
+            }
+          : null;
+        updated = { ...base, excerpts: [...base.excerpts, excerpt] };
+      } else if (endpoint.kind === 'pdf-page' || endpoint.kind === 'pdf-area') {
+        const docId = endpoint.documentId ?? base.documents[0]?.id;
+        if (!docId) return null;
+        const doc = base.documents.find((d) => d.id === docId);
+        const excerpt: ExcerptCard = {
+          id: makeId('ex'),
+          projectId: base.project.id,
+          documentId: docId,
+          documentTitle: doc?.title ?? endpointLabel(endpoint),
+          pageNumber: endpoint.pageNumber ?? 1,
+          text: endpoint.snapshotText || endpointLabel(endpoint),
+          color: 'yellow',
+          comment: '',
+          sourcePosition: { rects: endpoint.snapshotRects ?? [] },
+          canvasX,
+          canvasY,
+          canvasWidth: 280,
+          createdAt: now,
+        };
+        cardId = excerpt.id;
+        cardEndpoint = {
+          kind: 'excerpt-card',
+          id: excerpt.id,
+          cardId: excerpt.id,
+          documentId: excerpt.documentId,
+          pageNumber: excerpt.pageNumber,
+          label: `${excerpt.documentTitle} · p. ${excerpt.pageNumber}`,
+          snapshotText: excerpt.text,
+          snapshotRects: excerpt.sourcePosition.rects,
+        };
+        updated = { ...base, excerpts: [...base.excerpts, excerpt] };
+      } else {
+        const snapshot =
+          endpoint.snapshotText ||
+          endpoint.snapshotRects?.length
+            ? endpoint.snapshotText || endpointLabel(endpoint)
+            : endpoint.kind === 'note'
+              ? escapeLinkHtml(
+                  (base.notes.find((n) => n.id === endpoint.id)?.richTextContent ?? '')
+                    .replace(/<[^>]+>/g, ' ')
+                )
+              : endpoint.url || endpointLabel(endpoint);
+        const idea: IdeaCard = {
+          id: makeId('idea'),
+          projectId: base.project.id,
+          title: endpointLabel(endpoint),
+          text: snapshot,
+          color: 'yellow',
+          canvasX,
+          canvasY,
+          canvasWidth: 260,
+          createdAt: now,
+          updatedAt: now,
+        };
+        cardId = idea.id;
+        cardEndpoint = {
+          kind: 'idea-card',
+          id: idea.id,
+          cardId: idea.id,
+          label: idea.title,
+          snapshotText: idea.text,
+        };
+        updated = { ...base, ideas: [...base.ideas, idea] };
+      }
+
+      if (!updated || !cardId || !cardEndpoint) return null;
+      const link = createSpaceLink(endpoint, cardEndpoint, {
+        id: makeId('slink'),
+        projectId: base.project.id,
+        relation: linkRelation,
+        color: linkColor,
+        now,
+      });
+      if (!link) return null;
+      const candidate: WorkspaceData = {
+        ...updated,
+        links: [...(updated.links ?? []), link],
+        project: { ...updated.project, updatedAt: now },
+      };
+      candidate.links = refreshSpaceLinkStatuses(candidate.links, candidate, now);
+      commitLinkWorkspace(candidate);
+      setSelectedSpaceLinkId(link.id);
+      setDesktopRightTab('workspace');
+      setMobileTab('workspace');
+      const dispatchFocus = () =>
+        window.dispatchEvent(
+          new CustomEvent('agrasandhani:focus-card', { detail: { cardId } })
+        );
+      dispatchFocus();
+      window.setTimeout(dispatchFocus, 80);
+      window.setTimeout(dispatchFocus, 220);
+      return link;
+    },
+    [
+      addSpaceLink,
+      commitLinkWorkspace,
+      getLatestWorkspace,
+      linkColor,
+      linkRelation,
+      openEndpoint,
+    ]
+  );
+
+  // Keep link health current as items are created/deleted anywhere.
+  useEffect(() => {
+    if (!activeWorkspace) return;
+    const current = activeWorkspace.links ?? [];
+    const refreshed = refreshSpaceLinkStatuses(
+      current,
+      activeWorkspace,
+      new Date().toISOString()
+    );
+    const changed = refreshed.some((link, idx) => link.status !== current[idx]?.status);
+    if (!changed) return;
+    const updated: WorkspaceData = { ...activeWorkspace, links: refreshed };
+    setActiveWorkspace(updated);
+    scheduleWorkspaceSave(updated);
+  }, [activeWorkspace, scheduleWorkspaceSave]);
+
   const inviteCollaborator = useCallback(
     (email: string, role: CollaboratorRole) => {
       if (!activeWorkspace) return;
@@ -1536,9 +2522,21 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     [activeWorkspace, user, scheduleWorkspaceSave]
   );
 
+  // Undo restores the exact stroke set from before the last add/erase,
+  // so undoing after an erase brings the erased stroke back instead of
+  // deleting the newest remaining one.
+  const workspaceInkHistoryRef = useRef<WorkspaceInkStroke[][]>([]);
+  const pushWorkspaceInkHistory = useCallback((strokes: WorkspaceInkStroke[]) => {
+    workspaceInkHistoryRef.current.push(strokes);
+    if (workspaceInkHistoryRef.current.length > 30) {
+      workspaceInkHistoryRef.current.shift();
+    }
+  }, []);
+
   const addWorkspaceInkStroke = useCallback(
     (stroke: WorkspaceInkStroke) => {
       if (!activeWorkspace) return;
+      pushWorkspaceInkHistory(activeWorkspace.workspaceInk ?? []);
       const updated: WorkspaceData = {
         ...activeWorkspace,
         workspaceInk: [...(activeWorkspace.workspaceInk ?? []), stroke],
@@ -1546,14 +2544,20 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       setActiveWorkspace(updated);
       scheduleWorkspaceSave(updated);
     },
-    [activeWorkspace, scheduleWorkspaceSave]
+    [activeWorkspace, scheduleWorkspaceSave, pushWorkspaceInkHistory]
   );
 
   const undoWorkspaceInk = useCallback(() => {
-    if (!activeWorkspace || !(activeWorkspace.workspaceInk ?? []).length) return;
+    if (!activeWorkspace) return;
+    const previous = workspaceInkHistoryRef.current.pop();
+    const current = activeWorkspace.workspaceInk ?? [];
+    const restored =
+      previous ??
+      (current.length > 0 ? current.slice(0, -1) : null);
+    if (!restored || restored === current) return;
     const updated: WorkspaceData = {
       ...activeWorkspace,
-      workspaceInk: (activeWorkspace.workspaceInk ?? []).slice(0, -1),
+      workspaceInk: restored,
     };
     setActiveWorkspace(updated);
     scheduleWorkspaceSave(updated);
@@ -1586,6 +2590,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       const existing = activeWorkspace.workspaceInk ?? [];
       const remaining = existing.filter((s) => !hitsStroke(s.points));
       if (remaining.length === existing.length) return;
+      pushWorkspaceInkHistory(existing);
       const updated: WorkspaceData = {
         ...activeWorkspace,
         workspaceInk: remaining,
@@ -1593,13 +2598,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       setActiveWorkspace(updated);
       scheduleWorkspaceSave(updated);
     },
-    [activeWorkspace, scheduleWorkspaceSave]
+    [activeWorkspace, scheduleWorkspaceSave, pushWorkspaceInkHistory]
   );
 
   return (
     <WorkspaceContext.Provider
       value={{
         projects,
+        folders,
         isLoadingProjects,
         projectsError,
         activeWorkspace,
@@ -1621,8 +2627,34 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         studioInitialTab,
         openStudioTab,
         citationToInsert,
+        importedProvenance,
         clearCitationToInsert,
         requestInsertCitationInNote,
+        noteInsertRequest,
+        requestNoteInsert,
+        clearNoteInsertRequest,
+        magicPencilActive,
+        setMagicPencilActive,
+        pendingLinkSource,
+        linkColor,
+        setLinkColor,
+        linkRelation,
+        setLinkRelation,
+        selectedSpaceLinkId,
+        setSelectedSpaceLinkId,
+        beginLinkFrom,
+        cancelPendingLink,
+        completeLinkTo,
+        handleEndpointTap,
+        addSpaceLink,
+        updateSpaceLink,
+        deleteSpaceLink,
+        beginRelink,
+        openEndpoint,
+        openSpaceLink,
+        createNoteFromEndpoint,
+        sendEndpointToNote,
+        sendEndpointToWorkspace,
         canUndoAnnotation: undoStack.length > 0,
         canRedoAnnotation: redoStack.length > 0,
         undoAnnotation,
@@ -1630,6 +2662,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         refreshProjects,
         createProject,
         renameProject,
+        createFolder,
+        renameFolder,
+        deleteFolder,
+        moveFolder,
+        moveProject,
+        joinThoughtTrain,
+        detachFromThoughtTrain,
+        setThoughtTrainColor,
         duplicateProject,
         toggleArchiveProject,
         deleteProject,
@@ -1653,6 +2693,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         addIdeaCard,
         updateIdeaCard,
         deleteIdeaCard,
+        tagCards,
         arrangeWorkspaceSequentially,
         addConnection,
         deleteConnection,

@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
-import { StickyNote } from 'lucide-react';
+import { Star, StickyNote } from 'lucide-react';
 import type {
   HighlightColor,
   InkStroke,
   NormalizedRect,
   PdfAnnotation,
   Point2D,
+  LinkAnchor,
+  LinkEndpoint,
   ShapeGeometry,
   ShapeKind,
+  SpaceLink,
 } from '../../types/agrasandhani';
 import {
   drawShapeOnContext,
@@ -24,9 +27,25 @@ import {
   createPencilTracker,
   drawSmoothInkStroke,
   getSmoothedPressure,
+  isLikelyPalmTouch,
   type PencilTracker,
 } from '../../lib/pencilInput';
 import { normalizedRectsFromRange } from '../../lib/pdfSelection';
+import { useDevice } from '../../context/DeviceContext';
+import {
+  buildSelectionRange,
+  resolveCaret,
+  tryCapturePointer,
+  tryReleasePointerCapture,
+  type CaretPosition,
+} from '../../lib/penSelection';
+import { loadOcrPage, type StoredOcrPage } from '../../lib/ocr';
+import {
+  buildWhipPath,
+  endpointsEqual,
+  linksTouchingEndpoint,
+  pdfAnnotationEndpoint,
+} from '../../lib/links';
 
 export interface PdfThumbnailProps {
   pdfDoc: PDFDocumentProxy;
@@ -133,6 +152,7 @@ export interface PdfPageViewProps {
   isScannedDoc?: boolean;
   totalPages?: number;
   pencilOnly?: boolean;
+  fingerDraw?: boolean;
   markupMode?: 'popover' | 'highlight' | 'underline';
   pinchActiveRef?: React.MutableRefObject<boolean>;
   inputTracker?: PencilTracker;
@@ -147,11 +167,19 @@ export interface PdfPageViewProps {
   onFinishShape: (pageNumber: number, shape: ShapeGeometry) => void;
   onPlaceTextNote: (pageNumber: number, x: number, y: number) => void;
   onSelectAnnotation: (ann: PdfAnnotation, x: number, y: number) => void;
+  onClearAnnotationSelection?: () => void;
   onMoveAnnotation: (ann: PdfAnnotation, dx: number, dy: number) => void;
   onEraseAnnotation: (annotationId: string) => void;
   onSelectText: (selection: TextSelectionInfo) => void;
   onQuickMarkup?: (selection: TextSelectionInfo, type: 'highlight' | 'underline') => void;
   registerPageRef: (pageNumber: number, el: HTMLDivElement | null) => void;
+  spaceLinks?: SpaceLink[];
+  magicPencilActive?: boolean;
+  pendingLinkSource?: LinkEndpoint | null;
+  linkColor?: string;
+  onEndpointTap?: (endpoint: LinkEndpoint) => SpaceLink | null;
+  onCancelPendingLink?: () => void;
+  onUpdateSpaceLink?: (id: string, patch: Partial<SpaceLink>) => void;
 }
 
 type ResizeDirection = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -160,6 +188,9 @@ interface CaptureDragState {
   mode: 'move' | ResizeDirection;
   startX: number;
   startY: number;
+  startClientX: number;
+  startClientY: number;
+  moved: boolean;
   orig: CapturedArea;
 }
 
@@ -222,6 +253,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   isScannedDoc = false,
   totalPages = 1,
   pencilOnly = false,
+  fingerDraw = false,
   markupMode = 'popover',
   pinchActiveRef,
   inputTracker,
@@ -236,20 +268,47 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   onFinishShape,
   onPlaceTextNote,
   onSelectAnnotation,
+  onClearAnnotationSelection,
   onMoveAnnotation,
   onEraseAnnotation,
   onSelectText,
   onQuickMarkup,
   registerPageRef,
+  spaceLinks = [],
+  magicPencilActive = false,
+  pendingLinkSource = null,
+  linkColor = '#171717',
+  onEndpointTap,
+  onCancelPendingLink,
+  onUpdateSpaceLink,
 }) => {
+  const { effectiveInput: deviceInput } = useDevice();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
 
   const [pageSize, setPageSize] = useState({ width: 612, height: 792 });
+  const [ocrData, setOcrData] = useState<StoredOcrPage | null>(null);
+
+  useEffect(() => {
+    setOcrData(loadOcrPage(documentId, pageNumber));
+    const onSaved = (event: Event) => {
+      const detail = (event as CustomEvent<{ documentId?: string; pageNumber?: number }>).detail;
+      if (detail?.documentId === documentId && detail?.pageNumber === pageNumber) {
+        setOcrData(loadOcrPage(documentId, pageNumber));
+      }
+    };
+    window.addEventListener('agrasandhani:ocr-saved', onSaved);
+    return () => window.removeEventListener('agrasandhani:ocr-saved', onSaved);
+  }, [documentId, pageNumber]);
   const [isVisible, setIsVisible] = useState(pageNumber <= 3);
   const [hasSelectableText, setHasSelectableText] = useState(!isScannedDoc);
+  const [liveMoveOffset, setLiveMoveOffset] = useState<{
+    id: string;
+    dx: number;
+    dy: number;
+  } | null>(null);
 
   const inkPointsRef = useRef<Point2D[] | null>(null);
   const isErasingRef = useRef(false);
@@ -274,6 +333,8 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   const isOverlayInteractiveRef = useRef(false);
   const pencilOnlyRef = useRef(pencilOnly);
   pencilOnlyRef.current = pencilOnly;
+  const fingerDrawRef = useRef(fingerDraw);
+  fingerDrawRef.current = fingerDraw;
   const lastSmoothMidRef = useRef<{ x: number; y: number } | null>(null);
   const [pillDrag, setPillDrag] = useState<PillDragState | null>(null);
   const pillDragRef = useRef<PillDragState | null>(null);
@@ -282,7 +343,26 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     pointerId: number;
     anchorNode: Node;
     anchorOffset: number;
+    lastCaret: CaretPosition | null;
   } | null>(null);
+  const [magicDrag, setMagicDrag] = useState<{
+    pointerId: number;
+    endpoint: LinkEndpoint;
+    startedPending: boolean;
+    from: LinkAnchor;
+    to: LinkAnchor;
+    startClientX: number;
+    startClientY: number;
+    startTime: number;
+    moved: boolean;
+    reducedMotion: boolean;
+  } | null>(null);
+  const magicDragRef = useRef<typeof magicDrag>(null);
+  const bendDragRef = useRef<{
+    linkId: string;
+    pointerId: number;
+  } | null>(null);
+  const [bendPreview, setBendPreview] = useState<Record<string, LinkAnchor>>({});
 
   useEffect(() => {
     const el = containerRef.current;
@@ -304,6 +384,72 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     observer.observe(el);
     return () => observer.disconnect();
   }, [totalPages]);
+
+  const applyJumpTextHighlight = useCallback(
+    (
+      textLayerEl: HTMLDivElement,
+      targetText?: string | null,
+      rects?: NormalizedRect[]
+    ) => {
+      const spans = Array.from(textLayerEl.querySelectorAll('span'));
+      spans.forEach((span) => span.classList.remove('pdf-jump-hit'));
+      if (!targetText || (rects && rects.length > 0)) return;
+
+      const normalize = (s: string) =>
+        s
+          .toLowerCase()
+          .replace(/[“”]/g, '"')
+          .replace(/[‘’]/g, "'")
+          .replace(/[–—]/g, '-')
+          .replace(/\s+/g, ' ')
+          .trim();
+      const needle = normalize(targetText);
+      if (needle.length < 3) return;
+
+      // Build a normalized text map of spans on the page to match from start line to end line
+      const spanEntries: Array<{ span: HTMLSpanElement; start: number; end: number }> = [];
+      let full = '';
+      for (const span of spans) {
+        const txt = normalize(span.textContent ?? '');
+        if (!txt) continue;
+        if (full.length > 0) full += ' ';
+        const start = full.length;
+        full += txt;
+        spanEntries.push({ span, start, end: full.length });
+      }
+      if (!full) return;
+
+      let matchStart = full.indexOf(needle);
+      let matchEnd = matchStart !== -1 ? matchStart + needle.length : -1;
+
+      // Fallback: match start anchor to end anchor if minor line-wrap spacing differs
+      if (matchStart === -1 && needle.length > 16) {
+        const anchorLen = Math.min(24, Math.floor(needle.length * 0.4));
+        const startAnchor = needle.slice(0, anchorLen);
+        const endAnchor = needle.slice(-anchorLen);
+        const sIdx = full.indexOf(startAnchor);
+        if (sIdx !== -1) {
+          const eIdx = full.indexOf(endAnchor, sIdx);
+          if (eIdx !== -1) {
+            matchStart = sIdx;
+            matchEnd = eIdx + endAnchor.length;
+          } else {
+            matchStart = sIdx;
+            matchEnd = Math.min(full.length, sIdx + needle.length);
+          }
+        }
+      }
+
+      if (matchStart !== -1 && matchEnd > matchStart) {
+        for (const entry of spanEntries) {
+          if (entry.end > matchStart && entry.start < matchEnd) {
+            entry.span.classList.add('pdf-jump-hit');
+          }
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!isVisible) {
@@ -362,6 +508,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         try {
           textLayerEl.innerHTML = '';
           textLayerEl.style.setProperty('--scale-factor', String(effectiveScale));
+          textLayerEl.style.setProperty('--total-scale-factor', String(effectiveScale));
           const textContent = await page.getTextContent();
           if (cancelled) return;
           const extracted = textContent.items
@@ -384,6 +531,9 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                 );
               }
             });
+          }
+          if (!cancelled) {
+            applyJumpTextHighlight(textLayerEl, highlightedText, highlightedRects);
           }
         } catch {
           // Ignore text layer errors on image-only/cancelled pages
@@ -412,31 +562,14 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     isSearchActivePage,
     totalPages,
     onPageTextExtracted,
+    applyJumpTextHighlight,
   ]);
 
   useEffect(() => {
     const textLayerEl = textLayerRef.current;
     if (!textLayerEl) return;
-    const spans = textLayerEl.querySelectorAll('span');
-    if (!highlightedText || (highlightedRects && highlightedRects.length > 0)) {
-      spans.forEach((span) => span.classList.remove('pdf-jump-hit'));
-      return;
-    }
-    const needle = highlightedText.toLowerCase().slice(0, 48).trim();
-    if (needle) {
-      spans.forEach((span) => {
-        const spanText = span.textContent?.trim().toLowerCase() ?? '';
-        if (
-          spanText.length > 2 &&
-          (needle.includes(spanText) || spanText.includes(needle.slice(0, 16)))
-        ) {
-          span.classList.add('pdf-jump-hit');
-        } else {
-          span.classList.remove('pdf-jump-hit');
-        }
-      });
-    }
-  }, [highlightedText, highlightedRects]);
+    applyJumpTextHighlight(textLayerEl, highlightedText, highlightedRects);
+  }, [highlightedText, highlightedRects, applyJumpTextHighlight]);
 
   const renderOverlay = useCallback(
     (
@@ -495,8 +628,18 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             ctx.restore();
           }
         } else if (ann.annotationType === 'ink') {
+          let minInkX = Infinity;
+          let minInkY = Infinity;
+          let maxInkX = -Infinity;
+          let maxInkY = -Infinity;
           for (const stroke of ann.position.inkStrokes ?? []) {
             if (stroke.points.length === 0) continue;
+            for (const pt of stroke.points) {
+              if (pt.x < minInkX) minInkX = pt.x;
+              if (pt.y < minInkY) minInkY = pt.y;
+              if (pt.x > maxInkX) maxInkX = pt.x;
+              if (pt.y > maxInkY) maxInkY = pt.y;
+            }
             drawSmoothInkStroke(
               ctx,
               stroke.points,
@@ -507,6 +650,19 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
               dx,
               dy
             );
+          }
+          if (selectedAnnotationId === ann.id && minInkX <= maxInkX) {
+            ctx.save();
+            ctx.setLineDash([4, 4]);
+            ctx.strokeStyle = '#2563eb';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(
+              (minInkX + dx) * pageSize.width - 4,
+              (minInkY + dy) * pageSize.height - 4,
+              (maxInkX - minInkX) * pageSize.width + 8,
+              (maxInkY - minInkY) * pageSize.height + 8
+            );
+            ctx.restore();
           }
         }
       }
@@ -539,7 +695,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     return attachTouchDrawingGuard(
       inkCanvasRef.current,
       () => isOverlayInteractiveRef.current && !pinchActiveRef?.current,
-      () => pencilOnlyRef.current,
+      () => pencilOnlyRef.current && !fingerDrawRef.current,
       tracker
     );
   }, [tracker, pinchActiveRef]);
@@ -573,9 +729,15 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           return ann;
         }
       } else if (
-        (ann.annotationType === 'highlight' || ann.annotationType === 'underline') &&
+        (ann.annotationType === 'highlight' ||
+          ann.annotationType === 'underline' ||
+          ann.annotationType === 'comment') &&
         ann.position.rects.some(
-          (r) => nx >= r.x && nx <= r.x + r.width && ny >= r.y && ny <= r.y + r.height
+          (r) =>
+            nx >= r.x - 0.008 &&
+            nx <= r.x + r.width + 0.008 &&
+            ny >= r.y - 0.008 &&
+            ny <= r.y + r.height + 0.008
         )
       ) {
         return ann;
@@ -591,7 +753,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     if (detected === 'pencil' || detected === 'hand') {
       onDetectInput?.(detected);
     }
-    if (tracker.shouldIgnoreTouch(e.nativeEvent, pencilOnly)) return;
+    if (tracker.shouldIgnoreTouch(e.nativeEvent, pencilOnly && !fingerDraw)) return;
 
     const currentLock = activeStrokePointerRef.current;
     if (currentLock && currentLock.id !== e.pointerId) {
@@ -664,6 +826,8 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           lastDy: 0,
         };
         onSelectAnnotation(hit, e.clientX, e.clientY);
+      } else {
+        onClearAnnotationSelection?.();
       }
       return;
     }
@@ -790,6 +954,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       const dy = ny - moveDragRef.current.startY;
       moveDragRef.current.lastDx = dx;
       moveDragRef.current.lastDy = dy;
+      setLiveMoveOffset({ id: moveDragRef.current.ann.id, dx, dy });
       renderOverlay(null, { id: moveDragRef.current.ann.id, dx, dy });
       return;
     }
@@ -961,6 +1126,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     if (moveDragRef.current) {
       const { ann, lastDx, lastDy } = moveDragRef.current;
       moveDragRef.current = null;
+      setLiveMoveOffset(null);
       if (Math.abs(lastDx) > 0.002 || Math.abs(lastDy) > 0.002) {
         onMoveAnnotation(ann, lastDx, lastDy);
       }
@@ -1085,6 +1251,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     lastSmoothMidRef.current = null;
     isErasingRef.current = false;
     moveDragRef.current = null;
+    setLiveMoveOffset(null);
     inkPointsRef.current = null;
     freehandAreaRef.current = null;
     areaDraftRef.current = null;
@@ -1114,6 +1281,19 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       if (pos) {
         return { node: pos.offsetNode, offset: pos.offset };
       }
+    }
+    // Fallback for WebViews where both caret APIs return null over the
+    // transparent pdf.js text spans: anchor at the hit element's first
+    // text node (callers verify it lives inside the text layer).
+    const hit = document.elementFromPoint(clientX, clientY);
+    if (hit) {
+      const textNode =
+        hit.nodeType === Node.TEXT_NODE
+          ? hit
+          : Array.from(hit.childNodes).find(
+              (n) => n.nodeType === Node.TEXT_NODE
+            ) ?? null;
+      return { node: textNode ?? hit, offset: 0 };
     }
     return null;
   };
@@ -1172,9 +1352,14 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
     const info = buildSelectionInfoFromRange(sel.getRangeAt(0));
     if (info) {
-      onSelectText(info);
+      if (onQuickMarkup && (markupMode === 'highlight' || markupMode === 'underline')) {
+        onQuickMarkup(info, markupMode);
+        sel.removeAllRanges();
+      } else {
+        onSelectText(info);
+      }
     }
-  }, [activeTool, buildSelectionInfoFromRange, onSelectText, pinchActiveRef]);
+  }, [activeTool, buildSelectionInfoFromRange, markupMode, onQuickMarkup, onSelectText, pinchActiveRef]);
 
   // Support iPadOS Apple Pencil text selection handles via selectionchange (popover mode)
   useEffect(() => {
@@ -1207,6 +1392,182 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   const textNoteAnnotations = annotations.filter(
     (ann) => ann.annotationType === 'text-note'
   );
+
+  const annotationBounds = (ann: PdfAnnotation): NormalizedRect | null => {
+    if (ann.position.rects[0]) return ann.position.rects[0];
+    const points = (ann.position.inkStrokes ?? []).flatMap((s) => s.points);
+    if (points.length) {
+      const xs = points.map((p) => p.x);
+      const ys = points.map((p) => p.y);
+      const minX = Math.min(...xs);
+      const minY = Math.min(...ys);
+      return {
+        x: minX,
+        y: minY,
+        width: Math.max(0.02, Math.max(...xs) - minX),
+        height: Math.max(0.02, Math.max(...ys) - minY),
+      };
+    }
+    const shape = ann.position.shape;
+    if (shape) {
+      return {
+        x: Math.min(shape.x1, shape.x2),
+        y: Math.min(shape.y1, shape.y2),
+        width: Math.max(0.02, Math.abs(shape.x2 - shape.x1)),
+        height: Math.max(0.02, Math.abs(shape.y2 - shape.y1)),
+      };
+    }
+    return null;
+  };
+
+  const pageEndpointAt = (point: LinkAnchor): LinkEndpoint => ({
+    kind: 'pdf-page',
+    id: `${documentId}:p${pageNumber}`,
+    documentId,
+    pageNumber,
+    label: `PDF page ${pageNumber}`,
+    anchor: point,
+  });
+
+  const endpointAtPoint = (point: LinkAnchor): LinkEndpoint => {
+    for (let i = annotations.length - 1; i >= 0; i -= 1) {
+      const ann = annotations[i];
+      const bounds = annotationBounds(ann);
+      if (!bounds) continue;
+      const pad = 0.015;
+      if (
+        point.x >= bounds.x - pad &&
+        point.x <= bounds.x + bounds.width + pad &&
+        point.y >= bounds.y - pad &&
+        point.y <= bounds.y + bounds.height + pad
+      ) {
+        return { ...pdfAnnotationEndpoint(ann), anchor: point };
+      }
+    }
+    return pageEndpointAt(point);
+  };
+
+  const normalizedFromClient = (clientX: number, clientY: number): LinkAnchor | null => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (clientY - rect.top) / rect.height)),
+    };
+  };
+
+  const endpointPagePoint = (endpoint: LinkEndpoint): LinkAnchor | null => {
+    if (endpoint.kind === 'pdf-annotation') {
+      const ann = annotations.find(
+        (a) => a.id === (endpoint.annotationId ?? endpoint.id)
+      );
+      if (!ann) return null;
+      const bounds = annotationBounds(ann);
+      if (bounds) {
+        return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      }
+      return endpoint.anchor ?? null;
+    }
+    if (
+      (endpoint.kind === 'pdf-page' || endpoint.kind === 'pdf-area') &&
+      endpoint.documentId === documentId &&
+      (endpoint.pageNumber ?? pageNumber) === pageNumber
+    ) {
+      return endpoint.anchor ?? { x: 0.92, y: 0.08 };
+    }
+    return null;
+  };
+
+  const samePageLinks = spaceLinks.filter((link) => {
+    return endpointPagePoint(link.source) && endpointPagePoint(link.target);
+  });
+
+  const handleMagicPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!magicPencilActive || e.pointerType !== 'pen' || !onEndpointTap) return;
+    if (pinchActiveRef?.current) return;
+    if ((e.target as HTMLElement).closest('.space-link-bend-handle')) return;
+    const point = normalizedFromClient(e.clientX, e.clientY);
+    if (!point) return;
+    const endpoint = endpointAtPoint(point);
+    e.preventDefault();
+    e.stopPropagation();
+    tryCapturePointer(e.currentTarget, e.pointerId);
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const drag = {
+      pointerId: e.pointerId,
+      endpoint,
+      startedPending: Boolean(pendingLinkSource),
+      from: point,
+      to: point,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startTime: performance.now(),
+      moved: false,
+      reducedMotion,
+    };
+    magicDragRef.current = drag;
+    setMagicDrag(drag);
+    if (!pendingLinkSource) {
+      onEndpointTap(endpoint);
+    }
+  };
+
+  const handleMagicPointerMoveCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = magicDragRef.current;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const point = normalizedFromClient(e.clientX, e.clientY);
+    if (!point) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const moved =
+      drag.moved ||
+      Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 12;
+    // Whip lag: the preview tip trails the Pencil slightly (unless the
+    // user prefers reduced motion), giving the curve its elastic feel.
+    const to = drag.reducedMotion
+      ? point
+      : {
+          x: drag.to.x + (point.x - drag.to.x) * 0.55,
+          y: drag.to.y + (point.y - drag.to.y) * 0.55,
+        };
+    const next = { ...drag, to, moved };
+    magicDragRef.current = next;
+    setMagicDrag(next);
+  };
+
+  const finishMagicDrag = (
+    e: React.PointerEvent<HTMLDivElement>,
+    cancelled: boolean
+  ) => {
+    const drag = magicDragRef.current;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    magicDragRef.current = null;
+    setMagicDrag(null);
+    tryReleasePointerCapture(e.currentTarget, e.pointerId);
+    e.preventDefault();
+    e.stopPropagation();
+    if (cancelled || !onEndpointTap) return;
+    const point = normalizedFromClient(e.clientX, e.clientY) ?? drag.to;
+    const target = endpointAtPoint(point);
+    const isTap = !drag.moved && performance.now() - drag.startTime < 450;
+    if (drag.startedPending) {
+      onEndpointTap(target);
+      return;
+    }
+    if (isTap) {
+      // A tap only arms the source; keep the link pending while the user
+      // navigates to another page/document/space.
+      return;
+    }
+    if (endpointsEqual(target, drag.endpoint)) {
+      onCancelPendingLink?.();
+      return;
+    }
+    onEndpointTap(target);
+  };
 
   const isScannedFallback =
     activeTool === 'text-select' && isScannedDoc && !hasSelectableText;
@@ -1249,6 +1610,10 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         WebkitTouchCallout: 'none',
       }}
       data-page-number={pageNumber}
+      onPointerDownCapture={handleMagicPointerDownCapture}
+      onPointerMoveCapture={handleMagicPointerMoveCapture}
+      onPointerUpCapture={(e) => finishMagicDrag(e, false)}
+      onPointerCancelCapture={(e) => finishMagicDrag(e, true)}
       onPointerUp={handleTextSelection}
       onMouseUp={handleTextSelection}
       onTouchEnd={handleTextSelection}
@@ -1256,27 +1621,31 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       <canvas ref={pdfCanvasRef} className="pdf-canvas" />
 
       <div className="pdf-highlight-layer">
-        {highlightAnnotations.map((ann) =>
-          ann.position.rects.map((r, idx) => (
-            <button
+        {highlightAnnotations.map((ann) => {
+          const moveDx = liveMoveOffset?.id === ann.id ? liveMoveOffset.dx : 0;
+          const moveDy = liveMoveOffset?.id === ann.id ? liveMoveOffset.dy : 0;
+          const isSelected = selectedAnnotationId === ann.id;
+          return ann.position.rects.map((r, idx) => (
+            <div
               key={`${ann.id}_${idx}`}
-              type="button"
               className={`pdf-highlight-box ${
                 ann.annotationType === 'underline'
                   ? `ul-${ann.color}`
                   : `hl-${ann.color}`
               } ${pulsingAnnotationId === ann.id ? 'hl-pulse' : ''}`}
               style={{
-                left: `${r.x * 100}%`,
-                top: `${r.y * 100}%`,
+                left: `${(r.x + moveDx) * 100}%`,
+                top: `${(r.y + moveDy) * 100}%`,
                 width: `${r.width * 100}%`,
                 height: `${r.height * 100}%`,
+                outline: isSelected ? '2px dashed var(--accent)' : undefined,
+                outlineOffset: isSelected ? 1 : undefined,
                 pointerEvents: 'none',
               }}
               aria-hidden="true"
             />
-          ))
-        )}
+          ));
+        })}
 
         {(highlightedRects ?? [])
           .filter((r) => r.width > 0.002 && r.height > 0.006)
@@ -1297,6 +1666,10 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         {textNoteAnnotations.map((ann) => {
           const r = ann.position.rects[0];
           if (!r) return null;
+          const endpoint = pdfAnnotationEndpoint(ann);
+          const touching = linksTouchingEndpoint(spaceLinks, endpoint);
+          const showStar =
+            magicPencilActive || Boolean(pendingLinkSource) || touching.length > 0;
           return (
             <button
               key={ann.id}
@@ -1311,15 +1684,190 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
               }}
               onClick={(e) => {
                 e.stopPropagation();
+                if (magicPencilActive && onEndpointTap) {
+                  onEndpointTap(endpoint);
+                  return;
+                }
                 onSelectAnnotation(ann, e.clientX, e.clientY);
               }}
             >
               <StickyNote size={12} />
               <span>{ann.comment || 'Note'}</span>
+              {showStar && (
+                <Star
+                  size={12}
+                  className="space-link-inline-star"
+                  style={{ color: touching[0]?.color ?? linkColor, fill: touching[0]?.color ?? linkColor }}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          );
+        })}
+
+        {annotations.map((ann) => {
+          const endpoint = pdfAnnotationEndpoint(ann);
+          const touching = linksTouchingEndpoint(spaceLinks, endpoint);
+          const showStar =
+            magicPencilActive || Boolean(pendingLinkSource) || touching.length > 0;
+          if (!showStar) return null;
+          const bounds = annotationBounds(ann);
+          if (!bounds) return null;
+          const color = touching[0]?.color ?? linkColor;
+          return (
+            <button
+              key={`star_${ann.id}`}
+              type="button"
+              className={`space-link-star ${touching.length ? 'has-links' : ''}`}
+              style={{
+                left: `${(bounds.x + bounds.width) * 100}%`,
+                top: `${bounds.y * 100}%`,
+                color,
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onEndpointTap?.(endpoint);
+              }}
+              aria-label={`Space link endpoint ${endpoint.label ?? ann.id}`}
+              title={touching.length ? `${touching.length} connection${touching.length === 1 ? '' : 's'}` : 'Magic Pencil link endpoint'}
+            >
+              <Star size={14} aria-hidden="true" />
+              {touching.length > 1 && (
+                <span className="space-link-count">{touching.length}</span>
+              )}
+              <span className="sr-only">{touching.length} connections</span>
             </button>
           );
         })}
       </div>
+
+      {(samePageLinks.length > 0 || magicDrag) && (
+        <svg
+          className="space-link-whip-svg"
+          width={pageSize.width}
+          height={pageSize.height}
+          aria-hidden="true"
+        >
+          {samePageLinks.map((link) => {
+            const a = endpointPagePoint(link.source);
+            const b = endpointPagePoint(link.target);
+            if (!a || !b) return null;
+            const start = { x: a.x * pageSize.width, y: a.y * pageSize.height };
+            const end = { x: b.x * pageSize.width, y: b.y * pageSize.height };
+            const bend = bendPreview[link.id] ?? link.bend;
+            const curve = buildWhipPath(start, end, bend);
+            return (
+              <g key={link.id}>
+                <path
+                  d={curve.path}
+                  className="space-link-whip-path"
+                  fill="none"
+                  stroke={link.color}
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  opacity={link.status === 'broken' ? 0.45 : 0.95}
+                  strokeDasharray={link.status === 'broken' ? '6 5' : undefined}
+                />
+                {magicPencilActive && (
+                  <circle
+                    cx={curve.midpoint.x}
+                    cy={curve.midpoint.y}
+                    r="8"
+                    className="space-link-bend-handle"
+                    fill={link.color}
+                    stroke="var(--surface)"
+                    strokeWidth="2"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      bendDragRef.current = { linkId: link.id, pointerId: e.pointerId };
+                      try {
+                        (e.currentTarget as SVGCircleElement).setPointerCapture(e.pointerId);
+                      } catch {
+                        // Ignore synthetic capture failure
+                      }
+                    }}
+                    onPointerMove={(e) => {
+                      const drag = bendDragRef.current;
+                      if (!drag || drag.linkId !== link.id || e.pointerId !== drag.pointerId) return;
+                      const pt = normalizedFromClient(e.clientX, e.clientY);
+                      if (!pt) return;
+                      const apex = { x: pt.x * pageSize.width, y: pt.y * pageSize.height };
+                      const avg = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+                      setBendPreview((prev) => ({
+                        ...prev,
+                        [link.id]: {
+                          x: (apex.x - avg.x) / 0.75,
+                          y: (apex.y - avg.y) / 0.75,
+                        },
+                      }));
+                    }}
+                    onPointerUp={(e) => {
+                      const drag = bendDragRef.current;
+                      if (!drag || drag.linkId !== link.id) return;
+                      bendDragRef.current = null;
+                      const bend = bendPreview[link.id];
+                      if (bend) onUpdateSpaceLink?.(link.id, { bend });
+                      setBendPreview((prev) => {
+                        const next = { ...prev };
+                        delete next[link.id];
+                        return next;
+                      });
+                    }}
+                  />
+                )}
+              </g>
+            );
+          })}
+          {magicDrag && (
+            <path
+              d={(() => {
+                const start = {
+                  x: magicDrag.from.x * pageSize.width,
+                  y: magicDrag.from.y * pageSize.height,
+                };
+                const end = {
+                  x: magicDrag.to.x * pageSize.width,
+                  y: magicDrag.to.y * pageSize.height,
+                };
+                const dx = end.x - start.x;
+                const dy = end.y - start.y;
+                const len = Math.hypot(dx, dy) || 1;
+                const amount = -Math.min(150, len * 0.22);
+                return buildWhipPath(start, end, {
+                  x: (-dy / len) * amount,
+                  y: (dx / len) * amount,
+                }).path;
+              })()}
+              className="magic-whip-preview"
+              fill="none"
+              stroke={linkColor}
+              strokeWidth="2.6"
+              strokeLinecap="round"
+              strokeDasharray="7 5"
+            />
+          )}
+        </svg>
+      )}
+
+      {(magicPencilActive ||
+        pendingLinkSource ||
+        linksTouchingEndpoint(spaceLinks, pageEndpointAt({ x: 0.92, y: 0.08 })).length > 0) && (
+        <button
+          type="button"
+          className="space-link-star space-link-star-page"
+          style={{ color: linkColor }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onEndpointTap?.(pageEndpointAt({ x: 0.92, y: 0.08 }));
+          }}
+          aria-label={`Link to PDF page ${pageNumber}`}
+          title={`Link to page ${pageNumber}`}
+        >
+          <Star size={15} aria-hidden="true" />
+        </button>
+      )}
 
       <div
         ref={textLayerRef}
@@ -1330,28 +1878,76 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             activeTool === 'text-select' && !isScannedFallback ? 'text' : 'none',
           userSelect:
             activeTool === 'text-select' && !isScannedFallback ? 'text' : 'none',
+          // While working with Pencil (or mouse), dragging must never scroll
+          // the PDF — the drag is for highlighting. In marker modes
+          // (highlight/underline) any drag highlights, so pan gestures are
+          // off entirely; in popover mode only finger input keeps native
+          // page scrolling + long-press selection.
           touchAction:
             activeTool === 'text-select' && !isScannedFallback
-              ? 'pan-x pan-y'
+              ? markupMode !== 'popover' || fingerDraw
+                ? 'none'
+                : deviceInput === 'touch'
+                  ? 'pan-x pan-y'
+                  : 'none'
               : undefined,
         }}
         onPointerDown={(e) => {
-          if (
-            activeTool !== 'text-select' ||
-            markupMode === 'popover' ||
-            (e.pointerType !== 'pen' && e.pointerType !== 'mouse')
-          ) {
+          // Marker modes (highlight/underline): the user's drag — Pencil,
+          // mouse, or finger — selects text to highlight instead of
+          // scrolling the page. Popover mode keeps native selection for
+          // precise pointers and native scroll/long-press for touch.
+          if (activeTool !== 'text-select' || (markupMode === 'popover' && !(fingerDraw && e.pointerType === 'touch'))) {
+            return;
+          }
+          if (pinchActiveRef?.current) return;
+          // A second contact (e.g. a resting palm that slipped past the
+          // size heuristic) must not hijack the in-progress Pen drag.
+          if (penHighlightDragRef.current) return;
+          if (e.pointerType === 'touch' && isLikelyPalmTouch(e.nativeEvent)) {
             return;
           }
           const caret = caretPositionAt(e.clientX, e.clientY);
           const textLayerEl = textLayerRef.current;
           if (!caret || !textLayerEl || !textLayerEl.contains(caret.node)) return;
+          // caretRangeFromPoint snaps to the nearest text even in the page
+          // margins — starting a drag in the top-left corner would anchor at
+          // the first character and paint a bogus highlight from (0,0).
+          // Only start when the pointer is on a text line's vertical band.
+          const caretEl =
+            caret.node.nodeType === Node.ELEMENT_NODE
+              ? (caret.node as HTMLElement)
+              : caret.node.parentElement;
+          const spanEl = caretEl?.closest('span');
+          if (!spanEl) return;
+          const sr = spanEl.getBoundingClientRect();
+          const inLineBand = e.clientY >= sr.top - 4 && e.clientY <= sr.bottom + 4;
+          const inRect =
+            e.clientX >= sr.left - 6 &&
+            e.clientX <= sr.right + 6 &&
+            e.clientY >= sr.top - 4 &&
+            e.clientY <= sr.bottom + 4;
+          if (!inLineBand && !inRect) return;
           e.preventDefault();
+          const pointerId = e.pointerId;
           penHighlightDragRef.current = {
-            pointerId: e.pointerId,
+            pointerId,
             anchorNode: caret.node,
             anchorOffset: caret.offset,
+            lastCaret: caret,
           };
+          // Capture on the text layer so moves keep arriving (and keep
+          // extending the selection) even outside its bounds.
+          tryCapturePointer(e.currentTarget, e.pointerId);
+          const clearStuckPenDrag = (ev: PointerEvent) => {
+            if (ev.pointerId === pointerId && penHighlightDragRef.current?.pointerId === pointerId) {
+              penHighlightDragRef.current = null;
+            }
+            window.removeEventListener('pointerup', clearStuckPenDrag, true);
+            window.removeEventListener('pointercancel', clearStuckPenDrag, true);
+          };
+          window.addEventListener('pointerup', clearStuckPenDrag, true);
+          window.addEventListener('pointercancel', clearStuckPenDrag, true);
           const sel = window.getSelection();
           if (sel) {
             const range = document.createRange();
@@ -1364,24 +1960,28 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         onPointerMove={(e) => {
           const drag = penHighlightDragRef.current;
           if (!drag || e.pointerId !== drag.pointerId) return;
-          const caret = caretPositionAt(e.clientX, e.clientY);
+          if (pinchActiveRef?.current) {
+            penHighlightDragRef.current = null;
+            tryReleasePointerCapture(e.currentTarget, e.pointerId);
+            return;
+          }
           const textLayerEl = textLayerRef.current;
-          if (!caret || !textLayerEl || !textLayerEl.contains(caret.node)) return;
+          if (!textLayerEl) return;
+          // Keep the last valid caret when the drag leaves the text layer
+          // so the selection extends to the edge instead of freezing.
+          const caret = resolveCaret(
+            textLayerEl,
+            caretPositionAt(e.clientX, e.clientY),
+            drag.lastCaret
+          );
+          if (!caret) return;
+          drag.lastCaret = caret;
           const sel = window.getSelection();
           if (!sel) return;
-          const range = document.createRange();
-          const cmp = drag.anchorNode.compareDocumentPosition(caret.node);
-          const forward =
-            drag.anchorNode === caret.node
-              ? drag.anchorOffset <= caret.offset
-              : (cmp & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-          if (forward) {
-            range.setStart(drag.anchorNode, drag.anchorOffset);
-            range.setEnd(caret.node, caret.offset);
-          } else {
-            range.setStart(caret.node, caret.offset);
-            range.setEnd(drag.anchorNode, drag.anchorOffset);
-          }
+          const range = buildSelectionRange(
+            { node: drag.anchorNode, offset: drag.anchorOffset },
+            caret
+          );
           sel.removeAllRanges();
           sel.addRange(range);
         }}
@@ -1389,24 +1989,15 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           const drag = penHighlightDragRef.current;
           if (!drag || e.pointerId !== drag.pointerId) return;
           penHighlightDragRef.current = null;
+          tryReleasePointerCapture(e.currentTarget, e.pointerId);
           e.stopPropagation();
           const sel = window.getSelection();
           if (!sel || sel.rangeCount === 0) return;
-          const range = sel.getRangeAt(0);
-          if (range.collapsed) {
-            const expandable = sel as Selection & {
-              modify?: (alter: string, direction: string, granularity: string) => void;
-            };
-            if (typeof expandable.modify === 'function') {
-              try {
-                expandable.modify('extend', 'backward', 'word');
-                expandable.modify('extend', 'forward', 'word');
-              } catch {
-                // Ignore word expansion failures
-              }
-            }
+          const activeRange = sel.getRangeAt(0);
+          if (activeRange.collapsed) {
+            sel.removeAllRanges();
+            return;
           }
-          const activeRange = sel.rangeCount > 0 ? sel.getRangeAt(0) : range;
           const info = buildSelectionInfoFromRange(activeRange);
           if (info) {
             if (onQuickMarkup && (markupMode === 'highlight' || markupMode === 'underline')) {
@@ -1420,6 +2011,10 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         onPointerCancel={(e) => {
           if (penHighlightDragRef.current?.pointerId === e.pointerId) {
             penHighlightDragRef.current = null;
+            tryReleasePointerCapture(e.currentTarget, e.pointerId);
+            // A cancelled drag applies no markup; also drop its partial
+            // range so it does not linger as a frozen selection.
+            window.getSelection()?.removeAllRanges();
           }
         }}
         onDragStart={(e) => {
@@ -1458,15 +2053,36 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         }}
       />
 
+      {ocrData && (
+        <div
+          className="pdf-ocr-layer"
+          style={{ pointerEvents: activeTool === 'text-select' ? 'auto' : 'none' }}
+          aria-label="OCR extracted text layer"
+        >
+          {ocrData.words.map((word, i) => (
+            <span
+              key={i}
+              style={{
+                left: `${(word.x0 / ocrData.imgW) * 100}%`,
+                top: `${(word.y0 / ocrData.imgH) * 100}%`,
+                width: `${((word.x1 - word.x0) / ocrData.imgW) * 100}%`,
+                height: `${((word.y1 - word.y0) / ocrData.imgH) * 100}%`,
+                fontSize: Math.max(6, ((word.y1 - word.y0) / ocrData.imgH) * pageSize.height * 0.92),
+              }}
+            >
+              {word.t}{' '}
+            </span>
+          ))}
+        </div>
+      )}
+
       <canvas
         ref={inkCanvasRef}
         className={`pdf-ink-canvas ${isOverlayInteractive ? 'ink-active' : ''}`}
         style={{
-          touchAction: isOverlayInteractive
-            ? pencilOnly
-              ? 'pan-x pan-y'
-              : 'none'
-            : undefined,
+          // Interactive tools (ink/eraser/move/capture): Pencil drags draw
+          // or manipulate annotations — they must never scroll the PDF.
+          touchAction: isOverlayInteractive ? 'none' : undefined,
         }}
         onPointerDown={handleInkPointerDown}
         onPointerMove={handleInkPointerMove}
@@ -1506,6 +2122,9 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
               mode: 'move',
               startX: (e.clientX - rect.left) / rect.width,
               startY: (e.clientY - rect.top) / rect.height,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              moved: false,
               orig: { ...capturedArea },
             };
           }}
@@ -1514,6 +2133,12 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             const rect = containerRef.current?.getBoundingClientRect();
             if (!drag || !rect) return;
             e.stopPropagation();
+            if (!drag.moved) {
+              if (Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) <= 5) {
+                return;
+              }
+              drag.moved = true;
+            }
             const nx = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
             const ny = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
             const dx = nx - drag.startX;
@@ -1553,6 +2178,9 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             });
           }}
           onPointerUp={() => {
+            captureDragRef.current = null;
+          }}
+          onPointerCancel={() => {
             captureDragRef.current = null;
           }}
         >
@@ -1612,6 +2240,9 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                     mode: dir,
                     startX: (e.clientX - rect.left) / rect.width,
                     startY: (e.clientY - rect.top) / rect.height,
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    moved: false,
                     orig: { ...capturedArea },
                   };
                 }}

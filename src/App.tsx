@@ -1,9 +1,15 @@
 import React, { useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { WorkspaceProvider, useWorkspace } from './context/WorkspaceContext';
+import { DeviceProvider } from './context/DeviceContext';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { LibraryScreen } from './components/library/LibraryScreen';
 import { WorkspaceShell } from './components/workspace/WorkspaceShell';
+import { SettingsScreen } from './components/settings/SettingsScreen';
+import {
+  AppErrorBoundary,
+  LoadingPage,
+} from './components/common/StatusPages';
 
 function decodeBase64ToBytes(b64: string): Uint8Array {
   const binary = atob(b64);
@@ -15,13 +21,14 @@ function decodeBase64ToBytes(b64: string): Uint8Array {
 }
 
 const AppRouter: React.FC = () => {
-  const { user } = useAuth();
+  const { user, settingsOpen } = useAuth();
   const {
     activeWorkspace,
     projects,
     openProject,
     importPdfToProject,
     importProjectPackage,
+    isLoadingProjects,
   } = useWorkspace();
 
   // P3: Handle PDFs or .agrasandhani.json packages opened via iOS "Open in Agrasandhani"
@@ -79,16 +86,25 @@ const AppRouter: React.FC = () => {
   if (!user) {
     return <AuthScreen />;
   }
-  if (activeWorkspace) {
-    return <WorkspaceShell />;
+  if (isLoadingProjects && !activeWorkspace) {
+    return <LoadingPage message="Opening your library…" />;
   }
-  return <LibraryScreen />;
+  return (
+    <>
+      {activeWorkspace ? <WorkspaceShell /> : <LibraryScreen />}
+      {settingsOpen && <SettingsScreen />}
+    </>
+  );
 };
 
 export const App: React.FC = () => (
   <AuthProvider>
     <WorkspaceProvider>
-      <AppRouter />
+      <DeviceProvider>
+        <AppErrorBoundary>
+          <AppRouter />
+        </AppErrorBoundary>
+      </DeviceProvider>
     </WorkspaceProvider>
   </AuthProvider>
 );

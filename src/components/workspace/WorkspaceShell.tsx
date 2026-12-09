@@ -5,6 +5,7 @@ import {
   FileText,
   House,
   LayoutGrid,
+  NotebookPen,
   PanelRightClose,
   PanelRightOpen,
   Share2,
@@ -12,9 +13,14 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import {
+  dispatchZoomAction,
+  SPACE_FOCUS_EVENT,
+  ZOOM_CHANGED_EVENT,
+  type ZoomSpace,
+} from '../../lib/zoomBridge';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { exportTextFile } from '../../lib/nativeExport';
-import { isLikelyPalmTouch } from '../../lib/pencilInput';
 import type { ProjectSearchHit } from '../../lib/projectSearch';
 import { LAYOUT_PREFIX } from '../../lib/storage';
 import type { CollaboratorRole } from '../../types/agrasandhani';
@@ -22,22 +28,30 @@ import { PdfReader } from '../reader/PdfReader';
 import { WorkspaceCanvas } from './WorkspaceCanvas';
 import { RightPaneNav } from './RightPaneNav';
 import { ProjectSearchPanel } from './ProjectSearchPanel';
+import { ChronologyPanel } from './ChronologyPanel';
 import { PdfStudioModal } from '../studio/PdfStudioModal';
+import { NoteEditor } from '../notes/NoteEditor';
+import { ActsPanel } from '../acts/ActsPanel';
+import { CasesPanel } from '../cases/CasesPanel';
+import { MagicLinkOptions } from './MagicLinkOptions';
+import { LinkManager } from './LinkManager';
 
 /**
  * Main Workspace shell orchestrating the split PDF Reader + Workspace/Notes panes on tablets/desktop,
  * single-pane bottom-bar navigation on compact screens, PDF Studio modal, and Export/Share modals.
  */
 export const WorkspaceShell: React.FC = () => {
-  const { user } = useAuth();
+  const { user, settings, setSettingsOpen } = useAuth();
   const {
     activeWorkspace,
     closeProject,
+    jumpTarget,
     isCloudConfigured,
     mobileTab,
     setMobileTab,
     desktopRightTab,
     setDesktopRightTab,
+    setActiveNoteId,
     studioOpenRequest,
     setStudioOpenRequest,
     studioInitialTab,
@@ -57,12 +71,41 @@ export const WorkspaceShell: React.FC = () => {
   });
   const [compactRightOpen, setCompactRightOpen] = useState(false);
   const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
-  const [splitLeftPercent, setSplitLeftPercent] = useState(52);
+  const [splitLeftPercent, setSplitLeftPercent] = useState(() =>
+    Math.min(72, Math.max(24, settings.defaultSplitPercent ?? 42))
+  );
+  const [pdfPaneCollapsed, setPdfPaneCollapsed] = useState(false);
+  const [activeSpace, setActiveSpace] = useState<ZoomSpace>('workspace');
+  const [zoomPercents, setZoomPercents] = useState<Record<ZoomSpace, number>>({
+    pdf: 100,
+    workspace: 100,
+    notes: 100,
+  });
+
+  useEffect(() => {
+    const onFocus = (event: Event) => {
+      const space = (event as CustomEvent<{ space?: ZoomSpace }>).detail?.space;
+      if (space) setActiveSpace(space);
+    };
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ space?: ZoomSpace; percent?: number }>).detail;
+      if (detail?.space && typeof detail.percent === 'number') {
+        setZoomPercents((prev) => ({ ...prev, [detail.space as ZoomSpace]: detail.percent as number }));
+      }
+    };
+    window.addEventListener(SPACE_FOCUS_EVENT, onFocus);
+    window.addEventListener(ZOOM_CHANGED_EVENT, onChanged);
+    return () => {
+      window.removeEventListener(SPACE_FOCUS_EVENT, onFocus);
+      window.removeEventListener(ZOOM_CHANGED_EVENT, onChanged);
+    };
+  }, []);
   const [isResizingSplit, setIsResizingSplit] = useState(false);
   const splitWorkspaceRef = useRef<HTMLDivElement | null>(null);
   const splitLeftPaneRef = useRef<HTMLDivElement | null>(null);
   const splitRightPaneRef = useRef<HTMLDivElement | null>(null);
   const resizerPointerIdRef = useRef<number | null>(null);
+  const resizerStartPctRef = useRef<number>(50);
   const splitPreviewPctRef = useRef(52);
   const splitRafRef = useRef<number | null>(null);
   const [showExportModal, setShowExportModal] = useState(false);
@@ -72,6 +115,8 @@ export const WorkspaceShell: React.FC = () => {
   const [inviteRole, setInviteRole] = useState<CollaboratorRole>('viewer');
   const [exportMessage, setExportMessage] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [showChronology, setShowChronology] = useState(false);
+  const [linkManagerOpen, setLinkManagerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [focusCardRequest, setFocusCardRequest] = useState<{
     cardId: string;
@@ -79,6 +124,21 @@ export const WorkspaceShell: React.FC = () => {
   } | null>(null);
 
   const projectId = activeWorkspace?.project.id;
+
+  useEffect(() => {
+    if (jumpTarget) setPdfPaneCollapsed(false);
+  }, [jumpTarget]);
+
+  useEffect(() => {
+    const expand = () => setPdfPaneCollapsed(false);
+    window.addEventListener('agrasandhani:add-act-excerpt', expand);
+    return () => window.removeEventListener('agrasandhani:add-act-excerpt', expand);
+  }, []);
+
+  const defaultSplitPercent = Math.min(
+    72,
+    Math.max(24, settings.defaultSplitPercent ?? 42)
+  );
 
   // P3: Restore & persist split ratio and right-pane tab per project
   useEffect(() => {
@@ -89,15 +149,17 @@ export const WorkspaceShell: React.FC = () => {
         const parsed = JSON.parse(raw) as {
           splitLeftPercent?: number;
           desktopRightTab?: 'workspace' | 'notes';
+          pdfPaneCollapsed?: boolean;
         };
+        setPdfPaneCollapsed(parsed.pdfPaneCollapsed === true);
         if (
           typeof parsed.splitLeftPercent === 'number' &&
-          parsed.splitLeftPercent >= 30 &&
+          parsed.splitLeftPercent >= 24 &&
           parsed.splitLeftPercent <= 72
         ) {
           setSplitLeftPercent(parsed.splitLeftPercent);
         } else {
-          setSplitLeftPercent(52);
+          setSplitLeftPercent(defaultSplitPercent);
         }
         if (
           parsed.desktopRightTab === 'workspace' ||
@@ -106,24 +168,27 @@ export const WorkspaceShell: React.FC = () => {
           setDesktopRightTab(parsed.desktopRightTab);
         }
       } else {
-        setSplitLeftPercent(52);
+        setSplitLeftPercent(defaultSplitPercent);
+        if (settings.defaultRightTab === 'workspace' || settings.defaultRightTab === 'notes') {
+          setDesktopRightTab(settings.defaultRightTab);
+        }
       }
     } catch {
-      setSplitLeftPercent(52);
+      setSplitLeftPercent(defaultSplitPercent);
     }
-  }, [projectId, setDesktopRightTab]);
+  }, [projectId, setDesktopRightTab, defaultSplitPercent, settings.defaultRightTab]);
 
   useEffect(() => {
     if (!projectId) return;
     try {
       localStorage.setItem(
         `${LAYOUT_PREFIX}${projectId}`,
-        JSON.stringify({ splitLeftPercent, desktopRightTab })
+        JSON.stringify({ splitLeftPercent, desktopRightTab, pdfPaneCollapsed })
       );
     } catch {
       // Ignore storage errors
     }
-  }, [projectId, splitLeftPercent, desktopRightTab]);
+  }, [projectId, splitLeftPercent, desktopRightTab, pdfPaneCollapsed]);
 
   useEffect(() => {
     if (studioOpenRequest) {
@@ -201,7 +266,7 @@ export const WorkspaceShell: React.FC = () => {
   }, [splitLeftPercent]);
 
   const applySplitPreview = (pct: number) => {
-    const clamped = Math.min(72, Math.max(30, pct));
+    const clamped = Math.min(72, Math.max(24, pct));
     splitPreviewPctRef.current = clamped;
     if (splitLeftPaneRef.current && splitRightPaneRef.current) {
       splitLeftPaneRef.current.style.width = `${clamped}%`;
@@ -256,12 +321,28 @@ export const WorkspaceShell: React.FC = () => {
   const handleExport = async (kind: 'pdf-print' | 'doc' | 'md' | 'package') => {
     setExportMessage('Preparing export…');
     try {
+      const provenance =
+        settings.embedProvenance && user
+          ? (await import('../../lib/provenance')).buildProvenanceBlock({
+              user,
+              mode: settings.provenanceIdMode ?? 'hash',
+              appName: settings.displayName,
+            })
+          : null;
+      const { provenanceHtmlComment, provenanceMetaTag } = provenance
+        ? await import('../../lib/provenance')
+        : { provenanceHtmlComment: () => '', provenanceMetaTag: () => '' };
       if (kind === 'pdf-print') {
         const win = window.open('', '_blank');
         if (!win) {
           throw new Error('Pop-up blocked. Allow pop-ups to print/save PDF.');
         }
-        win.document.write(buildHtmlReport());
+        const html = buildHtmlReport();
+        win.document.write(
+          provenance
+            ? html.replace('</head>', `${provenanceMetaTag(provenance)}</head>`)
+            : html
+        );
         win.document.close();
         win.focus();
         win.print();
@@ -271,7 +352,7 @@ export const WorkspaceShell: React.FC = () => {
 
       if (kind === 'doc') {
         await exportTextFile(
-          buildHtmlReport(),
+          provenance ? `${provenanceHtmlComment(provenance)}\n${buildHtmlReport()}` : buildHtmlReport(),
           `${safeProjectFilename}.doc`,
           'application/msword'
         );
@@ -302,7 +383,7 @@ export const WorkspaceShell: React.FC = () => {
           ),
         ];
         await exportTextFile(
-          lines.join('\n'),
+          provenance ? `${provenanceHtmlComment(provenance)}\n${lines.join('\n')}` : lines.join('\n'),
           `${safeProjectFilename}.md`,
           'text/markdown'
         );
@@ -331,9 +412,15 @@ export const WorkspaceShell: React.FC = () => {
     activeWorkspace.excerpts.length + activeWorkspace.ideas.length;
 
   const handleSelectSearchHit = (hit: ProjectSearchHit) => {
-    setDesktopRightTab('workspace');
-    setMobileTab('workspace');
-    setFocusCardRequest({ cardId: hit.id, token: Date.now() });
+    if (hit.kind === 'note') {
+      setActiveNoteId(hit.id);
+      setDesktopRightTab('notes');
+      setMobileTab('notes');
+    } else {
+      setDesktopRightTab('workspace');
+      setMobileTab('workspace');
+      setFocusCardRequest({ cardId: hit.id, token: Date.now() });
+    }
     if (isCompactTablet) setCompactRightOpen(true);
     setSearchOpen(false);
   };
@@ -350,6 +437,11 @@ export const WorkspaceShell: React.FC = () => {
         />
       );
     }
+    const showNotes =
+      (isPhone ? mobileTab === 'notes' : desktopRightTab === 'notes');
+    if (showNotes) {
+      return <NoteEditor />;
+    }
     return (
       <WorkspaceCanvas
         focusCardRequest={focusCardRequest}
@@ -361,28 +453,60 @@ export const WorkspaceShell: React.FC = () => {
   const renderRightNav = () => (
     <RightPaneNav
       cardsCount={cardsCount}
+      notesCount={activeWorkspace.notes.length}
+      activeTab={
+        isPhone
+          ? mobileTab === 'notes'
+            ? 'notes'
+            : 'workspace'
+          : desktopRightTab
+      }
       searchOpen={searchOpen}
       onSelectWorkspace={() => {
+        setActiveSpace('workspace');
         setSearchOpen(false);
         setDesktopRightTab('workspace');
+        setMobileTab('workspace');
+      }}
+      onSelectNotes={() => {
+        setActiveSpace('notes');
+        setSearchOpen(false);
+        setDesktopRightTab('notes');
+        setMobileTab('notes');
       }}
       onToggleSearch={() => setSearchOpen((prev) => !prev)}
+      onOpenChronology={() => setShowChronology(true)}
       onShareProject={() => void handleExport('package')}
+      pdfPaneCollapsed={layoutMode === 'split' ? pdfPaneCollapsed : undefined}
+      onTogglePdfPane={() => setPdfPaneCollapsed((prev) => !prev)}
+      zoomSpace={activeSpace}
+      zoomPercent={zoomPercents[activeSpace]}
+      onZoomIn={() => dispatchZoomAction(activeSpace, 'in')}
+      onZoomOut={() => dispatchZoomAction(activeSpace, 'out')}
+      onZoomReset={() => dispatchZoomAction(activeSpace, 'reset')}
+      linksCount={activeWorkspace.links?.length ?? 0}
+      onOpenLinks={() => setLinkManagerOpen(true)}
     />
   );
 
   return (
-    <div className="workspace-shell" ref={shellRef}>
+    <div className="workspace-shell" ref={shellRef} data-layout={layoutMode}>
+      <MagicLinkOptions />
+      <header className="workspace-unified-navbar">
+        <div className="unified-navbar-pdf" data-pdf-toolbar-slot />
+        {renderRightNav()}
+        <div
+          data-pane-tool-options
+          className="right-pane-tool-options unified-options-strip"
+        />
+      </header>
       <div className="workspace-body">
         {isPhone ? (
           <div className="mobile-pane-container">
             {mobileTab === 'document' ? (
               <PdfReader />
             ) : (
-              <>
-                {renderRightNav()}
-                {renderRightPaneContent()}
-              </>
+              <>{renderRightPaneContent()}</>
             )}
           </div>
         ) : isCompactTablet ? (
@@ -432,7 +556,6 @@ export const WorkspaceShell: React.FC = () => {
             </div>
             {compactRightOpen && (
               <div className="compact-tablet-drawer-pane" style={{ width: '46%' }}>
-                {renderRightNav()}
                 {renderRightPaneContent()}
               </div>
             )}
@@ -445,10 +568,14 @@ export const WorkspaceShell: React.FC = () => {
             <div
               ref={splitLeftPaneRef}
               className="split-pane split-left"
-              style={{ width: `${splitLeftPercent}%` }}
+              style={{
+                width: pdfPaneCollapsed ? '0%' : `${splitLeftPercent}%`,
+                display: pdfPaneCollapsed ? 'none' : undefined,
+              }}
             >
               <PdfReader />
             </div>
+            {!pdfPaneCollapsed && (
             <div
               className="split-resizer"
               role="separator"
@@ -456,10 +583,14 @@ export const WorkspaceShell: React.FC = () => {
               aria-label="Resize panes"
               style={{ touchAction: 'none' }}
               onPointerDown={(e) => {
-                if (isLikelyPalmTouch(e.nativeEvent)) return;
+                // No palm rejection on the separator: a finger's contact
+                // ellipse is wide enough to trip it, which made the
+                // separator impossible to drag by finger. The wide hit
+                // corridor (CSS) makes accidental palm starts unlikely.
                 e.preventDefault();
                 e.stopPropagation();
                 resizerPointerIdRef.current = e.pointerId;
+                resizerStartPctRef.current = splitLeftPercent;
                 splitPreviewPctRef.current = splitLeftPercent;
                 try {
                   e.currentTarget.setPointerCapture(e.pointerId);
@@ -505,7 +636,8 @@ export const WorkspaceShell: React.FC = () => {
                   window.cancelAnimationFrame(splitRafRef.current);
                   splitRafRef.current = null;
                 }
-                setSplitLeftPercent(Number(splitPreviewPctRef.current.toFixed(1)));
+                // Cancelled resize reverts to the drag-start split.
+                setSplitLeftPercent(Number(resizerStartPctRef.current.toFixed(1)));
                 setIsResizingSplit(false);
               }}
             >
@@ -513,17 +645,26 @@ export const WorkspaceShell: React.FC = () => {
                 ⋮
               </span>
             </div>
+            )}
             <div
               ref={splitRightPaneRef}
               className="split-pane split-right"
-              style={{ width: `${100 - splitLeftPercent}%` }}
+              style={{ width: pdfPaneCollapsed ? '100%' : `${100 - splitLeftPercent}%` }}
             >
-              {renderRightNav()}
               {renderRightPaneContent()}
             </div>
           </div>
         )}
       </div>
+
+      <ActsPanel />
+      {linkManagerOpen && <LinkManager onClose={() => setLinkManagerOpen(false)} />}
+      <CasesPanel
+        hideLauncher={activeSpace === 'pdf' || (isPhone && mobileTab === 'document')}
+      />
+      {showChronology && (
+        <ChronologyPanel onClose={() => setShowChronology(false)} />
+      )}
 
       {isPhone && (
         <nav className="mobile-tab-bar" aria-label="Document and Workspace tabs">
@@ -546,11 +687,19 @@ export const WorkspaceShell: React.FC = () => {
           </button>
           <button
             type="button"
-            className={`mobile-tab-btn ${mobileTab !== 'document' ? 'active' : ''}`}
+            className={`mobile-tab-btn ${mobileTab === 'workspace' ? 'active' : ''}`}
             onClick={() => setMobileTab('workspace')}
           >
             <LayoutGrid size={18} />
             <span>Workspace</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-tab-btn ${mobileTab === 'notes' ? 'active' : ''}`}
+            onClick={() => setMobileTab('notes')}
+          >
+            <NotebookPen size={18} />
+            <span>Notes</span>
           </button>
         </nav>
       )}

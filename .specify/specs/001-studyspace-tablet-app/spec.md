@@ -43,10 +43,10 @@ Client-side PDF manipulation powered by `pdf-lib` + `pdfjs-dist`:
 - **Workspace Freehand Ink** layer + Undo + Point-to-segment Eraser (`eraseWorkspaceInkAt`).
 - **Auto-Arrange Sequentially** (`arrangeWorkspaceSequentially`) 2-column masonry layout.
 - Drag-and-drop creation from PDF Reader selection/area or plain text.
-- Notespace (`NoteEditor`) tab removed so all independent synthesis & notes live purely on the Workspace canvas.
+- Notespace (`NoteEditor`) is a tab beside the Workspace canvas in the right pane; both share one fixed navbar (`Workspace | Notes` + Search + Share + Theme). Tool selectors stay floating (right rail) and the selected floating tool's options (pen colors/pencil-only/undo, eraser, connect label) render in the navbar's options strip.
 
 ### 6. Collaboration, Share, Search & Export Modals (`ProjectModals` & `WorkspaceShell`)
-- Tablet/Desktop split layout (`PDF Reader` | smooth pointer-captured `split-resizer` | `Workspace` + Workspace Search + Share + Theme) + Mobile single-tab switcher (`Document`, `Workspace`).
+- Tablet/Desktop split layout (`PDF Reader` | smooth pointer-captured `split-resizer` | shared `Workspace | Notes` navbar + Workspace Search + Share + Theme) + Mobile single-tab switcher (`Document`, `Workspace`, `Notes`).
 - Collaborator invite/remove + notifications bell + Read-only share link toggle (`shareToken`) + Export history log + Study review/export modal + full `.agrasandhani.json` project share.
 
 ### 8. Native Physical iPad & Android Tablet Targets

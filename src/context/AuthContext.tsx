@@ -16,6 +16,7 @@ import {
   makeId,
   saveSessionUser,
   saveStoredUsers,
+  withDefaultSettings,
 } from '../lib/storage';
 import {
   getReadingModeMeta,
@@ -28,6 +29,10 @@ interface AuthContextValue {
   user: User | null;
   activeTheme: ThemeMode;
   setReadingTheme: (theme: ThemeMode) => void;
+  settings: UserSettings;
+  updateSettings: (patch: Partial<UserSettings>) => void;
+  settingsOpen: boolean;
+  setSettingsOpen: (open: boolean) => void;
   authError: string | null;
   authInfo: string | null;
   isGoogleOAuthConfigured: boolean;
@@ -52,12 +57,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const [user, setUser] = useState<User | null>(() => loadSessionUser());
   const [guestTheme, setGuestTheme] = useState<ThemeMode>(() => loadSavedTheme());
+  const [guestSettings, setGuestSettings] = useState<UserSettings>(() => {
+    try {
+      const raw = localStorage.getItem('agrasandhani_guest_settings_v2');
+      return withDefaultSettings(raw ? (JSON.parse(raw) as Partial<UserSettings>) : null);
+    } catch {
+      return withDefaultSettings(null);
+    }
+  });
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authInfo, setAuthInfo] = useState<string | null>(null);
 
   const activeTheme: ThemeMode = isValidThemeMode(user?.settings?.theme)
     ? user.settings.theme
     : guestTheme;
+
+  const settings: UserSettings = user
+    ? withDefaultSettings(user.settings)
+    : guestSettings;
+
+  // Apply dynamic appearance/identity settings to <html> + court API config.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-ui-scale', settings.uiTextSize ?? 'm');
+    root.setAttribute('data-handedness', settings.handedness ?? 'right');
+    root.setAttribute('data-reduce-motion', settings.reduceMotion ? 'true' : 'false');
+    document.title = settings.displayName?.trim() || 'Agrasandhani';
+    try {
+      localStorage.setItem(
+        'agrasandhani_court_api_config_v2',
+        JSON.stringify({
+          baseUrl: settings.courtApiBaseUrl ?? '',
+          apiKey: settings.courtApiKey ?? '',
+        })
+      );
+    } catch {
+      // Storage unavailable (private mode) — env fallback still applies.
+    }
+  }, [settings]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', activeTheme);
@@ -200,6 +238,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     [user]
   );
 
+  const updateSettings = useCallback(
+    (patch: Partial<UserSettings>) => {
+      if (patch.theme && isValidThemeMode(patch.theme)) {
+        setGuestTheme(patch.theme);
+        saveGlobalTheme(patch.theme);
+      }
+      if (user) {
+        updateProfileAndSettings({ settings: patch });
+      } else {
+        setGuestSettings((prev) => {
+          const next = withDefaultSettings({ ...prev, ...patch });
+          try {
+            localStorage.setItem('agrasandhani_guest_settings_v2', JSON.stringify(next));
+          } catch {
+            // Ignore storage errors
+          }
+          return next;
+        });
+      }
+    },
+    [user, updateProfileAndSettings]
+  );
+
   const setReadingTheme = useCallback(
     (theme: ThemeMode) => {
       setGuestTheme(theme);
@@ -286,6 +347,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         signInWithGoogle,
         signInGmailLocal,
         updateProfileAndSettings,
+        settings,
+        updateSettings,
+        settingsOpen,
+        setSettingsOpen,
         signInDemo,
         signOut,
       }}

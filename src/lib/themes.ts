@@ -19,7 +19,7 @@ export const READING_MODES: ReadingModeDefinition[] = [
     id: 'light',
     label: 'Minimal White',
     shortLabel: 'White',
-    description: 'Crisp black & white with subtle blue actions',
+    description: 'Crisp black & white paper interface',
     swatchBg: '#ffffff',
     swatchInk: '#0a0a0a',
     swatchBorder: '#d4d4d4',
