@@ -33,6 +33,13 @@ export const LINK_COLORS = [
 
 export const DEFAULT_LINK_COLOR = '#171717';
 export const DEFAULT_LINK_RELATION = 'related to';
+export const DEFAULT_LINK_WIDTH = 2.6;
+export const LINK_WIDTH_OPTIONS = [
+  { label: 'S', title: 'Small line', value: 1.5 },
+  { label: 'M', title: 'Medium line', value: 2.6 },
+  { label: 'L', title: 'Large line', value: 4.5 },
+  { label: 'XL', title: 'Extra large line', value: 6.5 },
+] as const;
 
 export function endpointKey(endpoint: LinkEndpoint): string {
   return `${endpoint.kind}:${endpoint.id}`;
@@ -58,6 +65,7 @@ export interface CreateSpaceLinkOptions {
   projectId?: string;
   relation?: string;
   color?: string;
+  width?: number;
   bend?: LinkAnchor;
   now?: string;
 }
@@ -83,6 +91,10 @@ export function createSpaceLink(
     target: { ...target, anchor: normalizeAnchor(target.anchor) },
     relation: (options.relation?.trim() || DEFAULT_LINK_RELATION) as string,
     color: options.color?.trim() || DEFAULT_LINK_COLOR,
+    width:
+      typeof options.width === 'number' && Number.isFinite(options.width)
+        ? Math.min(12, Math.max(1, options.width))
+        : DEFAULT_LINK_WIDTH,
     bend: {
       x: Number.isFinite(options.bend?.x) ? Number(options.bend?.x) : 0,
       y: Number.isFinite(options.bend?.y) ? Number(options.bend?.y) : 0,

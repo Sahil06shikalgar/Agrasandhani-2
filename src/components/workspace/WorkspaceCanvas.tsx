@@ -28,6 +28,14 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useWorkspace } from '../../context/WorkspaceContext';
+import {
+  classifyInkGesture,
+  recognizeAndSnapInkShape,
+} from '../../lib/inkGestures';
+import {
+  smoothScrollContainerTo,
+  smoothScrollElementIntoView,
+} from '../../lib/gsapScroll';
 import { useDevice } from '../../context/DeviceContext';
 import { useAuth } from '../../context/AuthContext';
 import type {
@@ -213,7 +221,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [viewMode, setViewMode] = useState<'canvas' | 'list'>('canvas');
   const [wsRailEditing, setWsRailEditing] = useState(false);
   const wsRailRef = useRef<HTMLDivElement | null>(null);
-  const wsBarDrag = useFloatingBarDrag('agrasandhani_railpos_workspace_v1');
+  const wsBarDrag = useFloatingBarDrag('agrasandhani_railpos_workspace_v1', {
+    barRef: wsRailRef,
+  });
   const [zoom, setZoom] = useState(() =>
     Math.min(2, Math.max(0.4, appSettings.defaultCanvasZoom ?? 1))
   );
@@ -603,10 +613,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           const z = zoomPanRef.current.zoom;
           const targetLeft = (box.x + box.w / 2) * z - viewport.clientWidth / 2;
           const targetTop = (box.y + box.h / 2) * z - viewport.clientHeight / 2;
-          viewport.scrollTo({
+          smoothScrollContainerTo(viewport, {
             left: Math.max(0, targetLeft),
             top: Math.max(0, targetTop),
-            behavior: 'smooth',
           });
         }
         setFocusedCardId(targetId);
@@ -634,10 +643,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           const box = getCardBox(cardId);
           if (viewport && box) {
             const z = zoomPanRef.current.zoom;
-            viewport.scrollTo({
+            smoothScrollContainerTo(viewport, {
               left: Math.max(0, (box.x + box.w / 2) * z - viewport.clientWidth / 2),
               top: Math.max(0, (box.y + box.h / 2) * z - viewport.clientHeight / 2),
-              behavior: 'smooth',
             });
           }
           setFocusedCardId(cardId);
@@ -835,7 +843,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     setChainFocusId(memberId);
     setFocusedCardId(memberId);
     const el = cardElementsRef.current.get(memberId);
-    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    smoothScrollElementIntoView(viewportRef.current, el, { block: 'nearest' });
     if (visibleExcerpts.some((c) => c.id === memberId)) {
       jumpToExcerpt(memberId);
     }
@@ -874,11 +882,43 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
   };
 
+  const liveStrokeBoundsRef = useRef<{
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  } | null>(null);
+  const lastLiveViewportPtRef = useRef<{ x: number; y: number; p?: number } | null>(null);
+  const inkViewportRectRef = useRef<DOMRect | null>(null);
+  const liveInkCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const liveInkDprRef = useRef<number>(1);
+
   const clearLiveCanvas = () => {
     const canvas = liveInkCanvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    const ctx = liveInkCtxRef.current ?? canvas.getContext('2d');
+    const b = liveStrokeBoundsRef.current;
+    liveStrokeBoundsRef.current = null;
+    if (b && ctx) {
+      const dpr = liveInkDprRef.current || 1;
+      const pad = 24;
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(
+        Math.max(0, b.minX - pad),
+        Math.max(0, b.minY - pad),
+        b.maxX - b.minX + pad * 2,
+        b.maxY - b.minY + pad * 2
+      );
+      ctx.restore();
+      return;
+    }
+    if (ctx) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    }
   };
 
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -977,14 +1017,32 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         // Ignore
       }
       const p0 = getSmoothedPressure(e.pressure, undefined, e.pointerType);
+      const vx0 = e.clientX - rect.left;
+      const vy0 = e.clientY - rect.top;
       activeInkPointsRef.current = [{ x, y, p: p0 }];
-      lastLiveMidRef.current = { x, y };
-      const ctx = liveInkCanvasRef.current?.getContext('2d');
+      lastLiveViewportPtRef.current = { x: vx0, y: vy0, p: p0 };
+      lastLiveMidRef.current = { x: vx0, y: vy0 };
+      inkViewportRectRef.current = rect;
+      liveStrokeBoundsRef.current = { minX: vx0, minY: vy0, maxX: vx0, maxY: vy0 };
+      const liveCanvas = liveInkCanvasRef.current;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      liveInkDprRef.current = dpr;
+      if (liveCanvas && rect.width > 0 && rect.height > 0) {
+        const targetW = Math.max(1, Math.round(rect.width * dpr));
+        const targetH = Math.max(1, Math.round(rect.height * dpr));
+        if (liveCanvas.width !== targetW || liveCanvas.height !== targetH) {
+          liveCanvas.width = targetW;
+          liveCanvas.height = targetH;
+        }
+      }
+      const ctx = liveCanvas?.getContext('2d') ?? null;
+      liveInkCtxRef.current = ctx;
       if (ctx) {
         ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.fillStyle = inkColor;
         ctx.beginPath();
-        ctx.arc(x, y, Math.max(1, (2.5 * (p0 !== undefined ? 0.55 + p0 * 0.8 : 0.6)) * 0.5), 0, Math.PI * 2);
+        ctx.arc(vx0, vy0, Math.max(1, (2.5 * zoom * (p0 !== undefined ? 0.55 + p0 * 0.8 : 0.6)) * 0.5), 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
@@ -1231,42 +1289,58 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         return;
       }
       const pts = activeInkPointsRef.current;
-      const rect = e.currentTarget.getBoundingClientRect();
+      const rect = inkViewportRectRef.current ?? e.currentTarget.getBoundingClientRect();
       const events =
         typeof e.nativeEvent.getCoalescedEvents === 'function'
           ? e.nativeEvent.getCoalescedEvents()
           : [e.nativeEvent];
       const samples = events.length > 0 ? events : [e.nativeEvent];
-      const ctx = liveInkCanvasRef.current?.getContext('2d');
+      const ctx = liveInkCtxRef.current ?? liveInkCanvasRef.current?.getContext('2d') ?? null;
+      const dpr = liveInkDprRef.current || 1;
       if (ctx) {
         ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.strokeStyle = inkColor;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
       }
+      const scrollL = e.currentTarget.scrollLeft;
+      const scrollT = e.currentTarget.scrollTop;
       for (const ev of samples) {
-        const sx = (ev.clientX - rect.left + e.currentTarget.scrollLeft) / zoom;
-        const sy = (ev.clientY - rect.top + e.currentTarget.scrollTop) / zoom;
+        const vx = ev.clientX - rect.left;
+        const vy = ev.clientY - rect.top;
+        const sx = (vx + scrollL) / zoom;
+        const sy = (vy + scrollT) / zoom;
         const prev = pts[pts.length - 1];
         if (prev && Math.hypot(sx - prev.x, sy - prev.y) < 0.45) continue;
         const pressure = getSmoothedPressure(ev.pressure, prev?.p, ev.pointerType);
         pts.push({ x: sx, y: sy, p: pressure });
-        if (ctx && prev) {
-          const midX = (prev.x + sx) * 0.5;
-          const midY = (prev.y + sy) * 0.5;
-          const startMid = lastLiveMidRef.current ?? { x: prev.x, y: prev.y };
+        const b = liveStrokeBoundsRef.current;
+        if (b) {
+          if (vx < b.minX) b.minX = vx;
+          if (vy < b.minY) b.minY = vy;
+          if (vx > b.maxX) b.maxX = vx;
+          if (vy > b.maxY) b.maxY = vy;
+        }
+        const prevV = lastLiveViewportPtRef.current;
+        if (ctx && prevV) {
+          const midX = (prevV.x + vx) * 0.5;
+          const midY = (prevV.y + vy) * 0.5;
+          const startMid = lastLiveMidRef.current ?? { x: prevV.x, y: prevV.y };
           const avgP =
             pressure !== undefined
-              ? ((prev.p ?? pressure) + pressure) * 0.5
+              ? ((prevV.p ?? pressure) + pressure) * 0.5
               : undefined;
           ctx.beginPath();
-          ctx.lineWidth = avgP !== undefined ? Math.max(1, 2.5 * (0.5 + avgP * 0.9)) : 2.5;
+          ctx.lineWidth =
+            (avgP !== undefined ? Math.max(1, 2.5 * (0.5 + avgP * 0.9)) : 2.5) * zoom;
           ctx.globalAlpha = avgP !== undefined ? Math.min(1, 0.78 + avgP * 0.22) : 1;
           ctx.moveTo(startMid.x, startMid.y);
-          ctx.quadraticCurveTo(prev.x, prev.y, midX, midY);
+          ctx.quadraticCurveTo(prevV.x, prevV.y, midX, midY);
           ctx.stroke();
           lastLiveMidRef.current = { x: midX, y: midY };
         }
+        lastLiveViewportPtRef.current = { x: vx, y: vy, p: pressure };
       }
       if (ctx) ctx.restore();
       return;
@@ -1397,14 +1471,86 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
   };
 
+  const findCardAtStagePoint = (x: number, y: number, pad = 16): string | null => {
+    const allIds = [
+      ...visibleExcerpts.map((item) => item.id),
+      ...visibleIdeas.map((item) => item.id),
+    ];
+    for (const id of allIds) {
+      const box = getCardBox(id);
+      if (box && x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
+        return id;
+      }
+    }
+    const p = pad / Math.max(zoom, 0.25);
+    for (const id of allIds) {
+      const box = getCardBox(id);
+      if (
+        box &&
+        x >= box.x - p &&
+        x <= box.x + box.w + p &&
+        y >= box.y - p &&
+        y <= box.y + box.h + p
+      ) {
+        return id;
+      }
+    }
+    return null;
+  };
+
   const commitWorkspaceInk = () => {
     const pts = activeInkPointsRef.current;
     activeInkPointsRef.current = null;
     lastLiveMidRef.current = null;
+    lastLiveViewportPtRef.current = null;
+    inkViewportRectRef.current = null;
     clearLiveCanvas();
     if (pts && pts.length >= 1) {
-      const committed =
-        pts.length === 1
+      if (pts.length >= 2) {
+        const gesture = classifyInkGesture(pts, zoom, zoom);
+        if (gesture.kind === 'scribble') {
+          const step = Math.max(1, Math.floor(pts.length / 24));
+          const r = eraseRadius / zoom;
+          for (let i = 0; i < pts.length; i += step) {
+            eraseWorkspaceInkAt(pts[i].x, pts[i].y, r);
+          }
+          setEraserMode(true);
+          return;
+        }
+        const startPt = pts[0];
+        const endPt = pts[pts.length - 1];
+        if (Math.hypot((endPt.x - startPt.x) * zoom, (endPt.y - startPt.y) * zoom) >= 24) {
+          const sourceCardId = findCardAtStagePoint(startPt.x, startPt.y);
+          const targetCardId = findCardAtStagePoint(endPt.x, endPt.y);
+          if (sourceCardId && targetCardId && sourceCardId !== targetCardId) {
+            addConnection(sourceCardId, targetCardId, relationLabel);
+            return;
+          }
+        }
+        if (gesture.kind === 'square') {
+          const p0 = pts[0];
+          const x1 = gesture.x;
+          const y1 = gesture.y;
+          const x2 = gesture.x + gesture.width;
+          const y2 = gesture.y + gesture.height;
+          addWorkspaceInkStroke({
+            color: inkColor,
+            width: 2.5,
+            points: [
+              { ...p0, x: x1, y: y1 },
+              { ...p0, x: x2, y: y1 },
+              { ...p0, x: x2, y: y2 },
+              { ...p0, x: x1, y: y2 },
+              { ...p0, x: x1, y: y1 },
+            ],
+          });
+          return;
+        }
+      }
+      const snappedShape = recognizeAndSnapInkShape(pts, zoom, zoom);
+      const committed = snappedShape
+        ? snappedShape.points
+        : pts.length === 1
           ? [pts[0], { ...pts[0], x: pts[0].x + 0.5, y: pts[0].y + 0.5 }]
           : pts;
       addWorkspaceInkStroke({
@@ -1921,8 +2067,18 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     wsConnect: (
       <button
         type="button"
-        className={`icon-btn ${connectSourceId || isConnectArming ? 'active' : ''}`}
+        className={`icon-btn ${
+          (connectSourceId || isConnectArming) && !magicPencilActive ? 'active' : ''
+        }`}
         onClick={() => {
+          if (magicPencilActive) {
+            cancelPendingLink();
+            setMagicPencilActive(false);
+            setInkMode(false);
+            setEraserMode(false);
+            setIsConnectArming(true);
+            return;
+          }
           if (connectSourceId || isConnectArming) {
             setConnectSourceId(null);
             setIsConnectArming(false);
@@ -1965,8 +2121,23 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     wsPen: (
       <button
         type="button"
-        className={`icon-btn ${inkMode && !eraserMode ? 'active' : ''}`}
+        className={`icon-btn ${
+          inkMode && !eraserMode && !magicPencilActive && !(connectSourceId || isConnectArming)
+            ? 'active'
+            : ''
+        }`}
         onClick={() => {
+          if (magicPencilActive) {
+            cancelPendingLink();
+            setMagicPencilActive(false);
+            setConnectSourceId(null);
+            setIsConnectArming(false);
+            setInkMode(true);
+            setEraserMode(false);
+            return;
+          }
+          setConnectSourceId(null);
+          setIsConnectArming(false);
           if (!(inkMode && eraserMode)) {
             setInkMode((prev) => !prev);
           }
@@ -1980,8 +2151,24 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     wsEraser: (
       <button
         type="button"
-        className={`icon-btn ${inkMode && eraserMode ? 'active' : ''}`}
+        className={`icon-btn ${
+          inkMode && eraserMode && !magicPencilActive && !(connectSourceId || isConnectArming)
+            ? 'active'
+            : ''
+        }`}
         onClick={() => {
+          if (magicPencilActive) {
+            cancelPendingLink();
+            setMagicPencilActive(false);
+            setConnectSourceId(null);
+            setIsConnectArming(false);
+            setInkMode(true);
+            setEraserMode(true);
+            pencilDoubleTapRef.current.reset();
+            return;
+          }
+          setConnectSourceId(null);
+          setIsConnectArming(false);
           if (inkMode && eraserMode) {
             setEraserMode(false);
             setInkMode(false);
@@ -2334,7 +2521,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           )}
         </div>
       ) : (
-        <div className="ws-canvas-wrap">
+        <div className="ws-canvas-wrap" style={{ position: 'relative' }}>
+          <canvas
+            ref={liveInkCanvasRef}
+            className="ws-live-ink-canvas"
+            aria-hidden="true"
+          />
           {totalCards === 0 && (
             <div className="ws-blank-hint">
               <Bookmark size={26} className="empty-icon" />
@@ -2354,7 +2546,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           )}
           <div
             ref={viewportRef}
-            className={`ws-canvas-viewport ${isDropActive ? 'ws-drop-active' : ''}`}
+            className={`ws-canvas-viewport ${isDropActive ? 'ws-drop-active' : ''} ${
+              inkMode ? (eraserMode ? 'ws-eraser-mode' : 'ws-ink-mode') : ''
+            }`}
             style={{
               touchAction: inkMode
                 ? pencilOnly
@@ -2605,7 +2799,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                             d={curve.path}
                             fill="none"
                             stroke={link.color}
-                            strokeWidth="2.6"
+                            strokeWidth={link.width ?? 2.6}
                             strokeLinecap="round"
                             opacity={link.status === 'broken' ? 0.45 : 0.95}
                             strokeDasharray={link.status === 'broken' ? '6 5' : undefined}
@@ -2767,14 +2961,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     />
                   ))}
                 </svg>
-
-                <canvas
-                  ref={liveInkCanvasRef}
-                  className="ws-live-ink-canvas"
-                  width={CANVAS_SIZE}
-                  height={CANVAS_SIZE}
-                  aria-hidden="true"
-                />
 
                 {pencilTapHint && (
                   <div

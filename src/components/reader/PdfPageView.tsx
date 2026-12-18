@@ -34,11 +34,16 @@ import { normalizedRectsFromRange } from '../../lib/pdfSelection';
 import { useDevice } from '../../context/DeviceContext';
 import {
   buildSelectionRange,
+  isCaretInside,
   resolveCaret,
   tryCapturePointer,
   tryReleasePointerCapture,
   type CaretPosition,
 } from '../../lib/penSelection';
+import {
+  classifyInkGesture,
+  recognizeAndSnapInkShape,
+} from '../../lib/inkGestures';
 import { loadOcrPage, type StoredOcrPage } from '../../lib/ocr';
 import {
   buildWhipPath,
@@ -170,6 +175,7 @@ export interface PdfPageViewProps {
   onClearAnnotationSelection?: () => void;
   onMoveAnnotation: (ann: PdfAnnotation, dx: number, dy: number) => void;
   onEraseAnnotation: (annotationId: string) => void;
+  onSwitchToEraser?: () => void;
   onSelectText: (selection: TextSelectionInfo) => void;
   onQuickMarkup?: (selection: TextSelectionInfo, type: 'highlight' | 'underline') => void;
   registerPageRef: (pageNumber: number, el: HTMLDivElement | null) => void;
@@ -271,6 +277,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   onClearAnnotationSelection,
   onMoveAnnotation,
   onEraseAnnotation,
+  onSwitchToEraser,
   onSelectText,
   onQuickMarkup,
   registerPageRef,
@@ -746,6 +753,9 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     return null;
   };
 
+  const inkCanvasRectRef = useRef<DOMRect | null>(null);
+  const inkCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+
   const handleInkPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (pinchActiveRef?.current) return;
     e.stopPropagation();
@@ -844,6 +854,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         // Ignore
       }
       const p0 = getSmoothedPressure(e.pressure, undefined, e.pointerType);
+      inkCanvasRectRef.current = rect;
       inkPointsRef.current = [
         {
           x: nx,
@@ -855,6 +866,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       ];
       lastSmoothMidRef.current = { x: nx * pageSize.width, y: ny * pageSize.height };
       const ctx = canvas.getContext('2d');
+      inkCtxRef.current = ctx;
       if (ctx) {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         ctx.save();
@@ -938,7 +950,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     }
     const canvas = inkCanvasRef.current;
     if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
+    const rect = inkCanvasRectRef.current ?? canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
     const ny = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
@@ -966,7 +978,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           ? e.nativeEvent.getCoalescedEvents()
           : [e.nativeEvent];
       const samples = coalesced.length > 0 ? coalesced : [e.nativeEvent];
-      const ctx = canvas.getContext('2d');
+      const ctx = inkCtxRef.current ?? canvas.getContext('2d');
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
       if (ctx) {
@@ -1118,6 +1130,8 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
 
   const finalizeActiveStroke = () => {
     lastSmoothMidRef.current = null;
+    inkCanvasRectRef.current = null;
+    inkCtxRef.current = null;
     if (isErasingRef.current) {
       isErasingRef.current = false;
       return;
@@ -1136,9 +1150,98 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     if (activeTool === 'ink' && inkPointsRef.current) {
       const pts = inkPointsRef.current;
       inkPointsRef.current = null;
+
+      if (pts.length >= 2) {
+        const gesture = classifyInkGesture(pts, pageSize.width, pageSize.height);
+
+        if (gesture.kind === 'scribble') {
+          renderOverlay();
+          const erasedIds = new Set<string>();
+          const step = Math.max(1, Math.floor(pts.length / 24));
+          for (let i = 0; i < pts.length; i += step) {
+            const hit = hitTestAnnotation(pts[i].x, pts[i].y);
+            if (hit && !erasedIds.has(hit.id)) {
+              erasedIds.add(hit.id);
+              onEraseAnnotation(hit.id);
+            }
+          }
+          onSwitchToEraser?.();
+          return;
+        }
+
+        if (gesture.kind === 'square') {
+          renderOverlay();
+          onCreateCapturedArea({
+            pageNumber,
+            x: gesture.x,
+            y: gesture.y,
+            width: gesture.width,
+            height: gesture.height,
+            shapeMode: 'rect',
+          });
+          return;
+        }
+
+        if (gesture.kind === 'text-drag') {
+          const containerRect = containerRef.current?.getBoundingClientRect();
+          const canvas = inkCanvasRef.current;
+          const textLayerEl = textLayerRef.current;
+          if (containerRect && canvas && textLayerEl) {
+            const startClientX =
+              containerRect.left + gesture.start.x * containerRect.width;
+            const startClientY =
+              containerRect.top + gesture.start.y * containerRect.height;
+            const endClientX =
+              containerRect.left + gesture.end.x * containerRect.width;
+            const endClientY =
+              containerRect.top + gesture.end.y * containerRect.height;
+
+            const prevCanvasPe = canvas.style.pointerEvents;
+            const prevTextPe = textLayerEl.style.pointerEvents;
+            let startCaret: CaretPosition | null = null;
+            let endCaret: CaretPosition | null = null;
+            try {
+              canvas.style.pointerEvents = 'none';
+              textLayerEl.style.pointerEvents = 'auto';
+              startCaret = caretPositionAt(startClientX, startClientY);
+              endCaret = caretPositionAt(endClientX, endClientY);
+            } finally {
+              canvas.style.pointerEvents = prevCanvasPe;
+              textLayerEl.style.pointerEvents = prevTextPe;
+            }
+
+            if (
+              isCaretInside(textLayerEl, startCaret) &&
+              isCaretInside(textLayerEl, endCaret)
+            ) {
+              const range = buildSelectionRange(startCaret, endCaret);
+              if (!range.collapsed) {
+                const info = buildSelectionInfoFromRange(range);
+                if (info && info.text.length > 0) {
+                  renderOverlay();
+                  if (onQuickMarkup) {
+                    onQuickMarkup(info, 'highlight');
+                  } else {
+                    onSelectText(info);
+                  }
+                  return;
+                }
+              }
+            }
+          }
+        }
+      }
+
       if (pts.length >= 1) {
-        const committedPts =
-          pts.length === 1
+        const snappedShape = recognizeAndSnapInkShape(
+          pts,
+          pageSize.width,
+          pageSize.height,
+          { allowRectangle: false }
+        );
+        const committedPts = snappedShape
+          ? snappedShape.points
+          : pts.length === 1
             ? [
                 pts[0],
                 {
@@ -1764,7 +1867,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
                   className="space-link-whip-path"
                   fill="none"
                   stroke={link.color}
-                  strokeWidth="2.4"
+                  strokeWidth={link.width ?? 2.4}
                   strokeLinecap="round"
                   opacity={link.status === 'broken' ? 0.45 : 0.95}
                   strokeDasharray={link.status === 'broken' ? '6 5' : undefined}
@@ -2078,7 +2181,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
 
       <canvas
         ref={inkCanvasRef}
-        className={`pdf-ink-canvas ${isOverlayInteractive ? 'ink-active' : ''}`}
+        className={`pdf-ink-canvas ${isOverlayInteractive ? `ink-active tool-${activeTool}` : ''}`}
         style={{
           // Interactive tools (ink/eraser/move/capture): Pencil drags draw
           // or manipulate annotations — they must never scroll the PDF.
@@ -2257,7 +2360,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
             style={{
               pointerEvents: 'auto',
               touchAction: 'none',
-              top: capturedArea.y < 0.08 ? 6 : -48,
+              top: capturedArea.y < 0.08 ? 6 : -36,
             }}
             onPointerDown={(e) => {
               const kind = classifyPointerInput(e.nativeEvent);

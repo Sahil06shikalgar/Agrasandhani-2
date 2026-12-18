@@ -5,6 +5,7 @@ import {
   endpointLabel,
   LINK_COLORS,
   LINK_RELATIONS,
+  LINK_WIDTH_OPTIONS,
 } from '../../lib/links';
 import { PaneToolOptionsPortal } from './PaneToolOptionsPortal';
 
@@ -21,6 +22,8 @@ export const MagicLinkOptions: React.FC = () => {
     pendingLinkSource,
     linkColor,
     setLinkColor,
+    linkWidth,
+    setLinkWidth,
     linkRelation,
     setLinkRelation,
     selectedSpaceLinkId,
@@ -34,6 +37,13 @@ export const MagicLinkOptions: React.FC = () => {
     setLinkColor(hex);
     if (!pendingLinkSource && selectedSpaceLinkId) {
       updateSpaceLink(selectedSpaceLinkId, { color: hex });
+    }
+  };
+
+  const applyWidth = (width: number) => {
+    setLinkWidth(width);
+    if (!pendingLinkSource && selectedSpaceLinkId) {
+      updateSpaceLink(selectedSpaceLinkId, { width });
     }
   };
 
@@ -88,6 +98,22 @@ export const MagicLinkOptions: React.FC = () => {
             aria-label="Custom connection color"
             title="Custom connection colour"
           />
+        </span>
+        <span className="inline-flex items-center gap-1" role="group" aria-label="Connection line size">
+          {LINK_WIDTH_OPTIONS.map((opt) => (
+            <button
+              key={opt.label}
+              type="button"
+              className={`pane-relation-chip ${Math.abs(linkWidth - opt.value) < 0.2 ? 'active' : ''}`}
+              onClick={() => applyWidth(opt.value)}
+              aria-pressed={Math.abs(linkWidth - opt.value) < 0.2}
+              aria-label={opt.title}
+              title={opt.title}
+              style={{ minWidth: 26, padding: '2px 6px' }}
+            >
+              <span>{opt.label}</span>
+            </button>
+          ))}
         </span>
         {pendingLinkSource && (
           <button

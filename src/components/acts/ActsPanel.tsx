@@ -299,10 +299,10 @@ export const ActsPanel: React.FC = () => {
       pack.sections.find((section) => section.number.trim() === raw) ??
       (numeric
         ? pack.sections.find(
-            (section) =>
-              /^\d+$/.test(section.number.trim()) &&
-              parseInt(section.number, 10) === parseInt(raw, 10)
-          )
+          (section) =>
+            /^\d+$/.test(section.number.trim()) &&
+            parseInt(section.number, 10) === parseInt(raw, 10)
+        )
         : undefined);
     if (!found) {
       setMessage(`Section ${raw} not found in this act.`);
@@ -459,431 +459,430 @@ export const ActsPanel: React.FC = () => {
             </button>
           </div>
           <div className="acts-drawer-inner">
-          {!selectedEntry ? (
-            <>
-              <div className="acts-search">
-                <Search size={15} />
-                <input
-                  ref={actSearchRef}
-                  value={actQuery}
-                  onChange={(e) => setActQuery(e.target.value)}
-                  placeholder="Search acts, sections or words (e.g. 103, murder)"
-                  aria-label="Search acts"
-                  inputMode="search"
-                  enterKeyHint="search"
-                />
-                {Capacitor.isNativePlatform() && (
-                  <button
-                    type="button"
-                    className={`icon-btn acts-keyboard-btn ${keyboardVisible ? 'active' : ''}`}
-                    onPointerDown={(e) => e.preventDefault()}
-                    onClick={() => void toggleKeyboard()}
-                    aria-label={keyboardVisible ? 'Hide keyboard' : 'Show keyboard'}
-                    title={keyboardVisible ? 'Hide keyboard' : 'Show keyboard'}
-                  >
-                    <Keyboard size={16} />
-                  </button>
-                )}
-              </div>
-              <div className="acts-drawer-body">
-                {catalogueError && (
-                  <p className="muted-text text-xs">
-                    Act catalogue unavailable: {catalogueError}
-                  </p>
-                )}
-                {!catalogue && !catalogueError && (
-                  <p className="muted-text text-xs">Loading catalogue…</p>
-                )}
-                <div className="acts-filter-chips" role="radiogroup" aria-label="Filter acts">
-                  {(
-                    [
-                      ['all', 'All'],
-                      ['downloaded', `Downloaded (${downloadedIds.length})`],
-                      ['pending', 'To download'],
-                    ] as Array<['all' | 'downloaded' | 'pending', string]>
-                  ).map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      role="radio"
-                      aria-checked={actListFilter === value}
-                      className={`acts-filter-chip ${actListFilter === value ? 'active' : ''}`}
-                      onClick={() => setActListFilter(value)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                {actQuery.trim().length >= 2 && (
-                  <div className="acts-common-results" aria-label="Section and word matches">
-                    <div className="muted-text text-xs">
-                      Sections &amp; words:{' '}
-                      {commonSearching
-                        ? 'searching downloaded acts…'
-                        : downloadedIds.length === 0
-                          ? 'download an act to search inside it'
-                          : ` ${commonHits.length} match(es)`}
-                    </div>
-                    {commonHits.map((hit) => (
-                      <div
-                        key={`${hit.packId}-${hit.section.number}-${hit.blockIndex}`}
-                        className="acts-list-item acts-hit-row"
-                        draggable
-                        onDragStart={(e) => {
-                          const hp = packsCacheRef.current.get(hit.packId);
-                          if (hp) startActDrag(e, hp, hit.section);
-                        }}
-                      >
-                        <button
-                          type="button"
-                          className="acts-list-main acts-hit-main"
-                          onClick={() => {
-                            const entry = catalogue?.acts.find((a) => a.id === hit.packId);
-                            if (entry) void openAct(entry, hit.section.number);
-                          }}
-                        >
-                          <strong>
-                            <span className="badge badge-blue">{hit.packShortTitle}</span>{' '}
-                            Section {hit.section.number}
-                            {hit.section.heading ? ` · ${hit.section.heading}` : ''}
-                          </strong>
-                          <span className="muted-text text-xs acts-hit-snippet">{hit.blockText}</span>
-                        </button>
-                        <span className="acts-quick-actions">
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-xs"
-                            onClick={() => insertUnit({ kind: 'sections', numbers: [hit.section.number] }, 'workspace-card', packsCacheRef.current.get(hit.packId) ?? null)}
-                          >
-                            + Workspace
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-xs"
-                            onClick={() => insertUnit({ kind: 'sections', numbers: [hit.section.number] }, 'current-note', packsCacheRef.current.get(hit.packId) ?? null)}
-                          >
-                            + Note
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-xs"
-                            onClick={() => {
-                              const hp = packsCacheRef.current.get(hit.packId);
-                              if (hp) setCopyMenu({ pack: hp, section: hit.section });
-                            }}
-                          >
-                            Copy to…
-                          </button>
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {filteredEntries.map((entry) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    className={`acts-list-item ${downloadedIds.includes(entry.id) ? 'is-downloaded' : ''}`}
-                    onClick={() => void openAct(entry)}
-                  >
-                    <span className="acts-list-main">
-                      <strong>
-                        {entry.shortTitle} <span className="muted-text">{entry.year}</span>
-                      </strong>
-                      <span className="muted-text text-xs">{entry.title}</span>
-                    </span>
-                    <span className="acts-list-meta">
-                      {downloadedIds.includes(entry.id) ? (
-                        <span className="badge badge-green">Downloaded</span>
-                      ) : entry.available ? (
-                        <span className="muted-text text-xs">
-                          {entry.sectionCount > 0
-                            ? `${entry.sectionCount} sections · ${formatBytes(entry.sizeBytes)}`
-                            : formatBytes(entry.sizeBytes)}
-                        </span>
-                      ) : (
-                        <span className="badge badge-blue">Not published</span>
-                      )}
-                    </span>
-                  </button>
-                ))}
-                {filteredEntries.length === 0 && catalogue && (
-                  <p className="muted-text text-xs">
-                    {actListFilter === 'downloaded'
-                      ? 'No acts downloaded yet — use “To download” to pick one.'
-                      : actListFilter === 'pending'
-                        ? 'Everything available is already downloaded.'
-                        : 'No acts match that search.'}
-                  </p>
-                )}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="acts-detail-header">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => setSelectedId(null)}
-                  aria-label="Back to act list"
-                >
-                  <ChevronLeft size={18} />
-                </button>
-                <div className="acts-detail-title">
-                  <strong>
-                    {selectedEntry.shortTitle} {selectedEntry.year}
-                  </strong>
-                  <span className="muted-text text-xs">
-                    {selectedEntry.title}
-                    {pack ? ` · ${pack.sectionCount} sections` : ''}
-                  </span>
-                </div>
-              </div>
-
-              {!pack ? (
-                <div className="acts-drawer-body acts-download-box">
-                  <p className="text-sm">
-                    {selectedEntry.available
-                      ? 'Download this bare act to read and insert it offline.'
-                      : 'This act has not been published to the act library yet.'}
-                  </p>
-                  {selectedEntry.available && (
+            {!selectedEntry ? (
+              <>
+                <div className="acts-search">
+                  <Search size={15} />
+                  <input
+                    ref={actSearchRef}
+                    value={actQuery}
+                    onChange={(e) => setActQuery(e.target.value)}
+                    placeholder="Search acts, sections or words (e.g. 103, murder)"
+                    aria-label="Search acts"
+                    inputMode="search"
+                    enterKeyHint="search"
+                  />
+                  {Capacitor.isNativePlatform() && (
                     <button
                       type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={busy}
-                      onClick={() => void handleDownload()}
+                      className={`icon-btn acts-keyboard-btn ${keyboardVisible ? 'active' : ''}`}
+                      onPointerDown={(e) => e.preventDefault()}
+                      onClick={() => void toggleKeyboard()}
+                      aria-label={keyboardVisible ? 'Hide keyboard' : 'Show keyboard'}
+                      title={keyboardVisible ? 'Hide keyboard' : 'Show keyboard'}
                     >
-                      <Download size={15} />
-                      <span>
-                        {busy
-                          ? 'Downloading…'
-                          : `Download (${formatBytes(selectedEntry.sizeBytes)})`}
-                      </span>
+                      <Keyboard size={16} />
                     </button>
                   )}
                 </div>
-              ) : (
-                <>
-                  <div className="acts-search">
-                    <Search size={15} />
-                    <input
-                      value={sectionQuery}
-                      onChange={(e) => setSectionQuery(e.target.value)}
-                      placeholder="Search sections (number or title)"
-                      aria-label="Search sections"
-                      inputMode="search"
-                      enterKeyHint="search"
-                    />
-                    <span className="acts-section-jump">
-                      <input
-                        value={sectionNumberInput}
-                        onChange={(e) => setSectionNumberInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            goToSectionNumber();
-                          }
-                        }}
-                        placeholder="Section no."
-                        aria-label="Section number"
-                        inputMode="numeric"
-                      />
+                <div className="acts-drawer-body">
+                  {catalogueError && (
+                    <p className="muted-text text-xs">
+                      Act catalogue unavailable: {catalogueError}
+                    </p>
+                  )}
+                  {!catalogue && !catalogueError && (
+                    <p className="muted-text text-xs">Loading catalogue…</p>
+                  )}
+                  <div className="acts-filter-chips" role="radiogroup" aria-label="Filter acts">
+                    {(
+                      [
+                        ['all', 'All'],
+                        ['downloaded', `Downloaded (${downloadedIds.length})`],
+                        ['pending', 'To download'],
+                      ] as Array<['all' | 'downloaded' | 'pending', string]>
+                    ).map(([value, label]) => (
                       <button
+                        key={value}
                         type="button"
-                        className="btn btn-ghost btn-xs"
-                        onClick={goToSectionNumber}
-                        aria-label="Find section"
+                        role="radio"
+                        aria-checked={actListFilter === value}
+                        className={`acts-filter-chip ${actListFilter === value ? 'active' : ''}`}
+                        onClick={() => setActListFilter(value)}
                       >
-                        Go
+                        {label}
                       </button>
-                    </span>
+                    ))}
                   </div>
-
-                  <div className="acts-drawer-body">
-                    <div className="acts-unit-row" role="radiogroup" aria-label="Insert unit">
-                      <label className="acts-radio">
-                        <input
-                          type="radio"
-                          name="act-unit"
-                          checked={unitKind === 'whole'}
-                          onChange={() => setUnitKind('whole')}
-                        />
-                        <span>Whole act</span>
-                      </label>
-                      <label className="acts-radio">
-                        <input
-                          type="radio"
-                          name="act-unit"
-                          checked={unitKind === 'sections'}
-                          onChange={() => setUnitKind('sections')}
-                        />
-                        <span>Selected sections</span>
-                      </label>
-                    </div>
-
-                    {unitKind === 'sections' && (
-                      <>
-                        <div className="acts-section-toolbar">
+                  {actQuery.trim().length >= 2 && (
+                    <div className="acts-common-results" aria-label="Section and word matches">
+                      <div className="muted-text text-xs">
+                        Sections &amp; words:{' '}
+                        {commonSearching
+                          ? 'searching downloaded acts…'
+                          : downloadedIds.length === 0
+                            ? 'download an act to search inside it'
+                            : ` ${commonHits.length} match(es)`}
+                      </div>
+                      {commonHits.map((hit) => (
+                        <div
+                          key={`${hit.packId}-${hit.section.number}-${hit.blockIndex}`}
+                          className="acts-list-item acts-hit-row"
+                          draggable
+                          onDragStart={(e) => {
+                            const hp = packsCacheRef.current.get(hit.packId);
+                            if (hp) startActDrag(e, hp, hit.section);
+                          }}
+                        >
                           <button
                             type="button"
-                            className="btn btn-ghost btn-xs"
-                            onClick={() =>
-                              setSelectedSections(
-                                new Set(filteredSections.map((section) => section.number))
-                              )
-                            }
+                            className="acts-list-main acts-hit-main"
+                            onClick={() => {
+                              const entry = catalogue?.acts.find((a) => a.id === hit.packId);
+                              if (entry) void openAct(entry, hit.section.number);
+                            }}
                           >
-                            Select all results
+                            <strong>
+                              <span className="badge badge-blue">{hit.packShortTitle}</span>{' '}
+                              Section {hit.section.number}
+                              {hit.section.heading ? ` · ${hit.section.heading}` : ''}
+                            </strong>
+                            <span className="muted-text text-xs acts-hit-snippet">{hit.blockText}</span>
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-xs"
-                            onClick={() => setSelectedSections(new Set())}
-                          >
-                            Clear
-                          </button>
-                          <span className="muted-text text-xs">
-                            {selectedSections.size} selected
-                          </span>
-                        </div>
-                        <div className="acts-section-list">
-                          {filteredSections.map((section) => (
-                            <label
-                              key={section.number}
-                              className="acts-section-row"
-                              draggable
-                              onDragStart={(e) => {
-                                if (pack) startActDrag(e, pack, section);
+                          <span className="acts-quick-actions">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() => insertUnit({ kind: 'sections', numbers: [hit.section.number] }, 'workspace-card', packsCacheRef.current.get(hit.packId) ?? null)}
+                            >
+                              + Workspace
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() => insertUnit({ kind: 'sections', numbers: [hit.section.number] }, 'current-note', packsCacheRef.current.get(hit.packId) ?? null)}
+                            >
+                              + Note
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() => {
+                                const hp = packsCacheRef.current.get(hit.packId);
+                                if (hp) setCopyMenu({ pack: hp, section: hit.section });
                               }}
                             >
-                              <input
-                                type="checkbox"
-                                checked={selectedSections.has(section.number)}
-                                onChange={() => toggleSection(section.number)}
-                              />
-                              <span className="acts-section-main">
-                                <strong>
-                                  {section.number}
-                                  {section.heading ? ` · ${section.heading}` : ''}
-                                </strong>
-                                <span className="muted-text text-xs">
-                                  {sectionSnippet(section, sectionQuery)}
-                                </span>
-                                <span className="acts-quick-actions">
-                                  <button
-                                    type="button"
-                                    className="btn btn-ghost btn-xs"
-                                    onClick={(e) => {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      insertUnit(
-                                        {
-                                          kind: 'sections',
-                                          numbers: [section.number],
-                                        },
-                                        'workspace-card'
-                                      );
-                                    }}
-                                  >
-                                    + Workspace
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-ghost btn-xs"
-                                    onClick={(e) => {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      insertUnit(
-                                        {
-                                          kind: 'sections',
-                                          numbers: [section.number],
-                                        },
-                                        'current-note'
-                                      );
-                                    }}
-                                  >
-                                    + Note
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-ghost btn-xs"
-                                    onClick={(e) => {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      if (pack) setCopyMenu({ pack, section });
-                                    }}
-                                  >
-                                    Copy to…
-                                  </button>
-                                </span>
-                              </span>
-                            </label>
-                          ))}
-                          {filteredSections.length === 0 && (
-                            <p className="muted-text text-xs">No sections match.</p>
-                          )}
+                              Copy to…
+                            </button>
+                          </span>
                         </div>
-                      </>
-                    )}
-                  </div>
-
-                  <div className="acts-drawer-footer">
-                    <div
-                      className="acts-destinations"
-                      role="radiogroup"
-                      aria-label="Where to add the act"
-                    >
-                      {(
-                        [
-                          ['workspace-card', 'Workspace'],
-                          ['current-note', 'Current note'],
-                          ['new-note', 'New note'],
-                        ] as Array<[ActInsertDestination, string]>
-                      ).map(([value, label]) => (
-                        <button
-                          key={value}
-                          type="button"
-                          role="radio"
-                          aria-checked={destination === value}
-                          className={`acts-destination-chip ${
-                            destination === value ? 'active' : ''
-                          }`}
-                          onClick={() => setDestination(value)}
-                        >
-                          {label}
-                        </button>
                       ))}
                     </div>
-                    <div className="acts-footer-row">
-                      <button
-                        type="button"
-                        className="btn btn-primary acts-insert-btn"
-                        onClick={handleInsert}
-                      >
-                        Insert ({formatBytes(unitSize)})
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs acts-delete-btn"
-                        disabled={busy}
-                        onClick={() => void handleDelete()}
-                      >
-                        <Trash2 size={13} />
-                        <span>Remove download</span>
-                      </button>
-                    </div>
+                  )}
+                  {filteredEntries.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      className={`acts-list-item ${downloadedIds.includes(entry.id) ? 'is-downloaded' : ''}`}
+                      onClick={() => void openAct(entry)}
+                    >
+                      <span className="acts-list-main">
+                        <strong>
+                          {entry.shortTitle} <span className="muted-text">{entry.year}</span>
+                        </strong>
+                        <span className="muted-text text-xs">{entry.title}</span>
+                      </span>
+                      <span className="acts-list-meta">
+                        {downloadedIds.includes(entry.id) ? (
+                          <span className="badge badge-green">Downloaded</span>
+                        ) : entry.available ? (
+                          <span className="muted-text text-xs">
+                            {entry.sectionCount > 0
+                              ? `${entry.sectionCount} sections · ${formatBytes(entry.sizeBytes)}`
+                              : formatBytes(entry.sizeBytes)}
+                          </span>
+                        ) : (
+                          <span className="badge badge-blue">Not published</span>
+                        )}
+                      </span>
+                    </button>
+                  ))}
+                  {filteredEntries.length === 0 && catalogue && (
+                    <p className="muted-text text-xs">
+                      {actListFilter === 'downloaded'
+                        ? 'No acts downloaded yet — use “To download” to pick one.'
+                        : actListFilter === 'pending'
+                          ? 'Everything available is already downloaded.'
+                          : 'No acts match that search.'}
+                    </p>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="acts-detail-header">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setSelectedId(null)}
+                    aria-label="Back to act list"
+                  >
+                    <ChevronLeft size={18} />
+                  </button>
+                  <div className="acts-detail-title">
+                    <strong>
+                      {selectedEntry.shortTitle} {selectedEntry.year}
+                    </strong>
+                    <span className="muted-text text-xs">
+                      {selectedEntry.title}
+                      {pack ? ` · ${pack.sectionCount} sections` : ''}
+                    </span>
                   </div>
-                </>
-              )}
-            </>
-          )}
+                </div>
 
-          {message && (
-            <div className="acts-message" role="status">
-              {message}
-            </div>
-          )}
+                {!pack ? (
+                  <div className="acts-drawer-body acts-download-box">
+                    <p className="text-sm">
+                      {selectedEntry.available
+                        ? 'Download this bare act to read and insert it offline.'
+                        : 'This act has not been published to the act library yet.'}
+                    </p>
+                    {selectedEntry.available && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={busy}
+                        onClick={() => void handleDownload()}
+                      >
+                        <Download size={15} />
+                        <span>
+                          {busy
+                            ? 'Downloading…'
+                            : `Download (${formatBytes(selectedEntry.sizeBytes)})`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="acts-search">
+                      <Search size={15} />
+                      <input
+                        value={sectionQuery}
+                        onChange={(e) => setSectionQuery(e.target.value)}
+                        placeholder="Search sections (number or title)"
+                        aria-label="Search sections"
+                        inputMode="search"
+                        enterKeyHint="search"
+                      />
+                      <span className="acts-section-jump">
+                        <input
+                          value={sectionNumberInput}
+                          onChange={(e) => setSectionNumberInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              goToSectionNumber();
+                            }
+                          }}
+                          placeholder="Section no."
+                          aria-label="Section number"
+                          inputMode="numeric"
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          onClick={goToSectionNumber}
+                          aria-label="Find section"
+                        >
+                          Go
+                        </button>
+                      </span>
+                    </div>
+
+                    <div className="acts-drawer-body">
+                      <div className="acts-unit-row" role="radiogroup" aria-label="Insert unit">
+                        <label className="acts-radio">
+                          <input
+                            type="radio"
+                            name="act-unit"
+                            checked={unitKind === 'whole'}
+                            onChange={() => setUnitKind('whole')}
+                          />
+                          <span>Whole act</span>
+                        </label>
+                        <label className="acts-radio">
+                          <input
+                            type="radio"
+                            name="act-unit"
+                            checked={unitKind === 'sections'}
+                            onChange={() => setUnitKind('sections')}
+                          />
+                          <span>Selected sections</span>
+                        </label>
+                      </div>
+
+                      {unitKind === 'sections' && (
+                        <>
+                          <div className="acts-section-toolbar">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() =>
+                                setSelectedSections(
+                                  new Set(filteredSections.map((section) => section.number))
+                                )
+                              }
+                            >
+                              Select all results
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() => setSelectedSections(new Set())}
+                            >
+                              Clear
+                            </button>
+                            <span className="muted-text text-xs">
+                              {selectedSections.size} selected
+                            </span>
+                          </div>
+                          <div className="acts-section-list">
+                            {filteredSections.map((section) => (
+                              <label
+                                key={section.number}
+                                className="acts-section-row"
+                                draggable
+                                onDragStart={(e) => {
+                                  if (pack) startActDrag(e, pack, section);
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={selectedSections.has(section.number)}
+                                  onChange={() => toggleSection(section.number)}
+                                />
+                                <span className="acts-section-main">
+                                  <strong>
+                                    {section.number}
+                                    {section.heading ? ` · ${section.heading}` : ''}
+                                  </strong>
+                                  <span className="muted-text text-xs">
+                                    {sectionSnippet(section, sectionQuery)}
+                                  </span>
+                                  <span className="acts-quick-actions">
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-xs"
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        insertUnit(
+                                          {
+                                            kind: 'sections',
+                                            numbers: [section.number],
+                                          },
+                                          'workspace-card'
+                                        );
+                                      }}
+                                    >
+                                      + Workspace
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-xs"
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        insertUnit(
+                                          {
+                                            kind: 'sections',
+                                            numbers: [section.number],
+                                          },
+                                          'current-note'
+                                        );
+                                      }}
+                                    >
+                                      + Note
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-xs"
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        if (pack) setCopyMenu({ pack, section });
+                                      }}
+                                    >
+                                      Copy to…
+                                    </button>
+                                  </span>
+                                </span>
+                              </label>
+                            ))}
+                            {filteredSections.length === 0 && (
+                              <p className="muted-text text-xs">No sections match.</p>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="acts-drawer-footer">
+                      <div
+                        className="acts-destinations"
+                        role="radiogroup"
+                        aria-label="Where to add the act"
+                      >
+                        {(
+                          [
+                            ['workspace-card', 'Workspace'],
+                            ['current-note', 'Current note'],
+                            ['new-note', 'New note'],
+                          ] as Array<[ActInsertDestination, string]>
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            role="radio"
+                            aria-checked={destination === value}
+                            className={`acts-destination-chip ${destination === value ? 'active' : ''
+                              }`}
+                            onClick={() => setDestination(value)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="acts-footer-row">
+                        <button
+                          type="button"
+                          className="btn btn-primary acts-insert-btn"
+                          onClick={handleInsert}
+                        >
+                          Insert ({formatBytes(unitSize)})
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs acts-delete-btn"
+                          disabled={busy}
+                          onClick={() => void handleDelete()}
+                        >
+                          <Trash2 size={13} />
+                          <span>Remove download</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+
+            {message && (
+              <div className="acts-message" role="status">
+                {message}
+              </div>
+            )}
           </div>
         </div>
       )}

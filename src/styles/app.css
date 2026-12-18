@@ -869,10 +869,9 @@ body,
 /* 120Hz zero-VDOM-lag Apple Pencil live ink overlays */
 .ws-live-ink-canvas {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 2400px;
-  height: 1800px;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
   z-index: 26;
 }
@@ -999,16 +998,18 @@ body,
   transition: none !important;
 }
 
-/* Enlarged smooth Drag-to-Workspace / Notes capture handle */
+/* Smooth Drag-to-Workspace / Notes capture handle */
 .capture-drag-pill {
-  min-height: 40px;
-  padding: 8px 16px;
-  font-size: 13.5px;
+  top: -34px;
+  min-height: 28px;
+  padding: 4px 11px;
+  font-size: 12px;
   font-weight: 600;
+  color: var(--on-accent, #ffffff);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.2);
+  gap: 5px;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.2);
 }
 
 @media (pointer: coarse) {
@@ -1023,9 +1024,10 @@ body,
   }
 
   .capture-drag-pill {
-    min-height: 44px;
-    padding: 10px 18px;
-    font-size: 14px;
+    top: -38px;
+    min-height: 32px;
+    padding: 5px 12px;
+    font-size: 12.5px;
   }
 }
 
@@ -1565,6 +1567,16 @@ body {
   background: rgb(23 23 23 / 0.08);
 }
 
+[data-theme="dark"] .capture-area-overlay,
+[data-theme="slate"] .capture-area-overlay {
+  background: rgb(250 250 250 / 0.08);
+}
+
+.capture-handle {
+  background: var(--surface, #ffffff);
+  border-color: var(--accent);
+}
+
 .pdf-search-hit-active {
   background: rgb(115 115 115 / 0.35);
   outline-color: var(--accent);
@@ -1678,9 +1690,28 @@ body {
   cursor: grabbing;
 }
 
+.pdf-ink-canvas.ink-active.tool-ink,
+.ws-canvas-viewport.ws-ink-mode,
+[data-input="mouse"] .ws-canvas-viewport.ws-ink-mode,
+[data-input="mouse"] .ws-canvas-viewport.ws-ink-mode:active,
+.notes-ink-svg.ink-active,
 [data-input="mouse"] .notes-ink-svg.ink-active,
 [data-input="pencil"] .notes-ink-svg.ink-active {
-  cursor: crosshair;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4.5 1.5L4 16z' fill='%232563eb' stroke='%23ffffff' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cpath d='M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4.5 1.5L4 16z' fill='%232563eb' stroke='%230f172a' stroke-width='1.3' stroke-linejoin='round'/%3E%3Cpath d='M14 6l4 4' stroke='%23ffffff' stroke-width='1.4'/%3E%3Ccircle cx='2.5' cy='21.5' r='1.3' fill='%230f172a' stroke='%23ffffff' stroke-width='0.8'/%3E%3C/svg%3E") 2 22, crosshair;
+}
+
+.pdf-ink-canvas.ink-active.tool-eraser,
+.ws-canvas-viewport.ws-eraser-mode,
+[data-input="mouse"] .ws-canvas-viewport.ws-eraser-mode,
+[data-input="mouse"] .ws-canvas-viewport.ws-eraser-mode:active,
+.notes-ink-svg.ink-active.eraser-active,
+[data-input="mouse"] .notes-ink-svg.ink-active.eraser-active,
+[data-input="pencil"] .notes-ink-svg.ink-active.eraser-active {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M7 20l-4-4a2 2 0 0 1 0-2.8l9.2-9.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L12 20z' fill='%23f43f5e' stroke='%23ffffff' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cpath d='M7 20l-4-4a2 2 0 0 1 0-2.8l9.2-9.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L12 20z' fill='%23f43f5e' stroke='%230f172a' stroke-width='1.3' stroke-linejoin='round'/%3E%3Cpath d='M6 10.5l7.5 7.5' stroke='%23ffffff' stroke-width='1.6'/%3E%3Cpath d='M10 20h10' stroke='%230f172a' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") 5 20, cell;
+}
+
+.pdf-ink-canvas.ink-active.tool-move {
+  cursor: move;
 }
 
 /* Finger touch and Pencil keep large, forgiving targets. */
@@ -2121,7 +2152,7 @@ body {
 }
 
 .workspace-unified-navbar:has(.unified-options-strip:not(:empty)) .unified-navbar-right {
-  visibility: hidden;
+  display: none;
 }
 
 .unified-navbar-pdf .pdf-toolbar {
@@ -2451,8 +2482,8 @@ html[data-reduce-motion="true"] *,html[data-reduce-motion="true"] *:before,html[
 .thought-chain-dot{flex-shrink:0}
 
 /* ---- Unified navbar: tool options live in the MIDDLE column (one row) ---- */
-.workspace-unified-navbar{height:auto;min-height:48px;grid-template-columns:minmax(0,1fr) minmax(0,auto) auto;align-items:center}
-.right-pane-tool-options{grid-column:2;grid-row:1;min-height:0;border-top:0;background:transparent;padding:2px 8px;max-width:100%}
+.workspace-unified-navbar{height:auto;min-height:48px;grid-template-columns:minmax(0,1fr) minmax(0,auto) auto;column-gap:12px;align-items:center}
+.right-pane-tool-options{grid-column:2;grid-row:1;min-height:0;border-top:0;border-left:1px solid var(--border);background:transparent;padding:2px 8px 2px 12px;max-width:100%}
 .right-pane-tool-options:empty{display:none}
 .right-pane-tool-options .markup-toolbar{border-bottom:0;background:transparent;padding:2px 4px;flex-wrap:nowrap}
 .unified-navbar-right{grid-column:3;min-width:0}
@@ -2501,10 +2532,10 @@ html[data-reduce-motion="true"] *,html[data-reduce-motion="true"] *:before,html[
 @keyframes railWiggle{from{transform:rotate(-1.2deg)}to{transform:rotate(1.2deg)}}
 .rail-edit-done{margin-bottom:4px}
 
-/* ---- PDF rail: hug content, moderate size (no stretched empty bottom) ---- */
-.floating-left-rail{bottom:auto;height:auto;top:12px;padding:5px}
-.floating-left-rail .icon-btn{min-width:36px;min-height:36px}
-.floating-left-rail .icon-btn svg{width:18px;height:18px}
+/* ---- PDF & Workspace rails: hug content, top-anchored (no stretched/clipped box) ---- */
+.floating-left-rail,.floating-right-rail{bottom:auto;height:auto;top:12px;transform:none;padding:5px;max-height:calc(100% - 92px)}
+.floating-left-rail .icon-btn,.floating-right-rail .icon-btn{min-width:36px;min-height:36px}
+.floating-left-rail .icon-btn svg,.floating-right-rail .icon-btn svg{width:18px;height:18px}
 .pdf-body-row{position:relative}
 .notes-editor-shell{position:relative}
 .rail-bar-grip{display:flex;justify-content:center;padding:5px 4px 3px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;min-height:18px;align-items:center}
@@ -2690,7 +2721,7 @@ select.relation-select,select.doc-select,select.sort-select{max-width:min(200px,
    coordinates (see useFloatingBarDrag fixed mode). */
 .pdf-reader-shell .floating-left-rail{position:fixed;bottom:auto}
 /* ---- Phase 1 LiquidText parity: scrollbar markers, bulk search, multi-comment, conflicts, chronology ---- */
-.pdf-scroll-indicators{position:sticky;top:0;float:right;width:18px;height:100%;z-index:6;pointer-events:none}
+.pdf-scroll-indicators{position:absolute;top:8px;right:4px;bottom:8px;width:18px;z-index:6;pointer-events:none}
 .pdf-scroll-indicator-dot{position:absolute;right:4px;width:10px;height:10px;margin-top:-5px;padding:0;border:1px solid var(--border-strong);border-radius:999px;pointer-events:auto;cursor:pointer;background:var(--surface)}
 .pdf-scroll-indicator-dot.kind-highlight{background:#eab308}
 .pdf-scroll-indicator-dot.kind-comment{background:#2563eb}
@@ -2908,4 +2939,30 @@ select.relation-select,select.doc-select,select.sort-select{max-width:min(200px,
   .magic-whip-preview {
     stroke-dasharray: none;
   }
+}
+
+/* ---- PDF-side toolbars clear the floating left rail & capture pill/handle dark-theme contrast ---- */
+.pdf-reader-shell > .markup-toolbar,
+.pdf-reader-shell > .captured-area-bar {
+  padding-left: 64px;
+}
+
+.capture-drag-pill {
+  background: var(--accent);
+  color: var(--on-accent, #ffffff);
+  min-height: 28px;
+  padding: 4px 11px;
+  font-size: 12px;
+}
+
+[data-theme="dark"] .capture-drag-pill,
+[data-theme="slate"] .capture-drag-pill {
+  background: #fafafa;
+  color: #171717;
+}
+
+[data-theme="dark"] .capture-handle,
+[data-theme="slate"] .capture-handle {
+  background: #242424;
+  border-color: #fafafa;
 }

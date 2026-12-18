@@ -24,6 +24,7 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { Keyboard } from '@capacitor/keyboard';
 import { useWorkspace } from '../../context/WorkspaceContext';
+import { recognizeAndSnapInkShape } from '../../lib/inkGestures';
 import { useDevice } from '../../context/DeviceContext';
 import { useAuth } from '../../context/AuthContext';
 import { isToolVisible, NOTES_RAIL_ORDER, orderedToolIds } from '../../lib/toolVisibility';
@@ -250,6 +251,8 @@ export const NoteEditor: React.FC = () => {
     return endpointForBlockElement(block);
   };
 
+  const inkSvgRectRef = useRef<DOMRect | null>(null);
+  const liveInkCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const [showNewNoteForm, setShowNewNoteForm] = useState(false);
   const [newNoteTitle, setNewNoteTitle] = useState('');
   const [newNoteFolder, setNewNoteFolder] = useState('General');
@@ -1809,7 +1812,9 @@ export const NoteEditor: React.FC = () => {
                 />
                 <svg
                   ref={inkSvgRef}
-                  className={`notes-ink-svg ${isInkMode ? 'ink-active' : ''}`}
+                  className={`notes-ink-svg ${
+                    isInkMode ? (isEraserMode ? 'ink-active eraser-active' : 'ink-active') : ''
+                  }`}
                   style={{
                     touchAction: isInkMode
                       ? pencilOnly
@@ -1877,6 +1882,7 @@ export const NoteEditor: React.FC = () => {
                       // Ignore
                     }
                     const rect = e.currentTarget.getBoundingClientRect();
+                    inkSvgRectRef.current = rect;
                     const x = e.clientX - rect.left;
                     const y = e.clientY - rect.top;
                     if (isEraserMode) {
@@ -1902,7 +1908,8 @@ export const NoteEditor: React.FC = () => {
                     const p0 = getSmoothedPressure(e.pressure, undefined, e.pointerType);
                     activeInkPointsRef.current = [{ x, y, p: p0 }];
                     lastLiveMidRef.current = { x, y };
-                    const ctx = liveCanvas?.getContext('2d');
+                    const ctx = liveCanvas?.getContext('2d') ?? null;
+                    liveInkCtxRef.current = ctx;
                     if (ctx) {
                       ctx.save();
                       ctx.fillStyle = inkColor;
@@ -1921,7 +1928,7 @@ export const NoteEditor: React.FC = () => {
                     ) {
                       return;
                     }
-                    const rect = e.currentTarget.getBoundingClientRect();
+                    const rect = inkSvgRectRef.current ?? e.currentTarget.getBoundingClientRect();
                     const events =
                       typeof e.nativeEvent.getCoalescedEvents === 'function'
                         ? e.nativeEvent.getCoalescedEvents()
@@ -1936,7 +1943,7 @@ export const NoteEditor: React.FC = () => {
                     }
                     const pts = activeInkPointsRef.current;
                     if (!pts) return;
-                    const ctx = liveInkCanvasRef.current?.getContext('2d');
+                    const ctx = liveInkCtxRef.current ?? liveInkCanvasRef.current?.getContext('2d') ?? null;
                     if (ctx) {
                       ctx.save();
                       ctx.strokeStyle = inkColor;
@@ -2008,8 +2015,10 @@ export const NoteEditor: React.FC = () => {
                     activeInkPointsRef.current = null;
                     if (!isInkMode || !pts || isEraserMode) return;
                     if (pts.length >= 1) {
-                      const committed =
-                        pts.length === 1
+                      const snappedShape = recognizeAndSnapInkShape(pts, 1, 1);
+                      const committed = snappedShape
+                        ? snappedShape.points
+                        : pts.length === 1
                           ? [pts[0], { ...pts[0], x: pts[0].x + 0.5, y: pts[0].y + 0.5 }]
                           : pts;
                       const nextStrokes = [
@@ -2304,8 +2313,17 @@ export const NoteEditor: React.FC = () => {
                   {id === 'notesPen' && (
                     <button
                       type="button"
-                      className={`icon-btn ${isInkMode && !isEraserMode ? 'active' : ''}`}
+                      className={`icon-btn ${
+                        isInkMode && !isEraserMode && !magicPencilActive ? 'active' : ''
+                      }`}
                       onClick={() => {
+                        if (magicPencilActive) {
+                          cancelPendingLink();
+                          setMagicPencilActive(false);
+                          setIsInkMode(true);
+                          setIsEraserMode(false);
+                          return;
+                        }
                         if (!(isInkMode && isEraserMode)) {
                           setIsInkMode((prev) => !prev);
                         }
@@ -2341,8 +2359,17 @@ export const NoteEditor: React.FC = () => {
                   {id === 'notesEraser' && (
                     <button
                       type="button"
-                      className={`icon-btn ${isInkMode && isEraserMode ? 'active' : ''}`}
+                      className={`icon-btn ${
+                        isInkMode && isEraserMode && !magicPencilActive ? 'active' : ''
+                      }`}
                       onClick={() => {
+                        if (magicPencilActive) {
+                          cancelPendingLink();
+                          setMagicPencilActive(false);
+                          setIsInkMode(true);
+                          setIsEraserMode(true);
+                          return;
+                        }
                         if (isInkMode && isEraserMode) {
                           setIsEraserMode(false);
                           setIsInkMode(false);

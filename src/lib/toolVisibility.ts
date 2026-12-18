@@ -27,6 +27,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
   { id: 'pdfCapture', label: 'Capture area', group: 'PDF' },
   { id: 'pdfMove', label: 'Select & move annotations', group: 'PDF' },
   { id: 'pdfShapes', label: 'Shapes', group: 'PDF' },
+  { id: 'pdfText', label: 'Add text on PDF', group: 'PDF' },
   { id: 'pdfEraser', label: 'Eraser', group: 'PDF' },
   { id: 'pdfStudioTools', label: 'PDF tools (pages, merge, export)', group: 'PDF' },
   { id: 'notesPen', label: 'Pen — draw ink', group: 'Notes' },
@@ -59,6 +60,7 @@ export const PDF_RAIL_ORDER = [
   'pdfCapture',
   'pdfMove',
   'pdfShapes',
+  'pdfText',
   'pdfEraser',
   'pdfStudioTools',
 ] as const;

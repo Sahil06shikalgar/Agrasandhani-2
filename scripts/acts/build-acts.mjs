@@ -1,35 +1,4 @@
-#!/usr/bin/env node
-/**
- * Bare-act content pipeline.
- *
- * For every act in manifest.json:
- *   1. discover a PDF URL on an official Indian government source,
- *   2. download + cache the PDF,
- *   3. extract text with pdftotext,
- *   4. clean, split into sections/articles,
- *   5. write public/acts/packs/<id>.json and public/acts/catalogue.json.
- *
- * Discovery order (per act):
- *   1. New India Code — https://indiacode.gov.in (DSpace 9 REST API at
- *      /server/api; the old indiacode.nic.in search 504s from most networks).
- *      Central-ACT items (dc.identifier.act_id starts with AC_CEN_) in the
- *      ORIGINAL bundle, English bitstream preferred over Hindi (H<year>-*.pdf).
- *   2. Explicit manifest URLs (`sourceUrl` / `sourceUrls`): eGazette
- *      extraordinary PDFs, ministry bare-act PDFs, etc.
- *   3. Legacy India Code — https://www.indiacode.nic.in (session cookie jar,
- *      GET homepage first, long timeouts + retries).
- *   4. Legislative Department dashboard — lddashboard.legislative.gov.in
- *      act page attachment links (slow; last resort).
- *
- * A candidate source is only accepted if the download is a real PDF
- * (%PDF magic) and the extracted text parses to at least one section;
- * otherwise the next source is tried.
- *
- * Usage:
- *   node scripts/acts/build-acts.mjs --all
- *   node scripts/acts/build-acts.mjs --act=bns --force
- *   node scripts/acts/build-acts.mjs --act=ipc --no-discovery
- */
+
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

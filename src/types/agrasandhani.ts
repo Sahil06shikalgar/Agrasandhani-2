@@ -273,6 +273,8 @@ export interface SpaceLink {
   relation: string;
   /** User-chosen connection colour (user content, not interface chrome). */
   color: string;
+  /** Optional stroke thickness in px (defaults to ~2.6). */
+  width?: number;
   /** User-adjusted whip midpoint offset, in the host space's coordinates. */
   bend: LinkAnchor;
   sourceAnchor: LinkAnchor;

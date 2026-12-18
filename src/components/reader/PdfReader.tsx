@@ -49,6 +49,7 @@ import {
   Square,
   Trash2,
   Triangle,
+  Type,
   Underline,
   Undo2,
   X,
@@ -59,6 +60,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { exportBinaryFile } from '../../lib/nativeExport';
 import { loadPdfBytes } from '../../lib/storage';
+import { smoothScrollElementIntoView } from '../../lib/gsapScroll';
 import {
   annotationIndicatorInputs,
   buildScrollIndicators,
@@ -217,6 +219,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
   );
   const [strokeColor, setStrokeColor] = useState('#2563eb');
   const [strokeWidth, setStrokeWidth] = useState(3);
+  const [pendingTextNote, setPendingTextNote] = useState<{
+    pageNumber: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [pendingTextDraft, setPendingTextDraft] = useState('');
+
+  useEffect(() => {
+    if (activeTool !== 'text-note') {
+      setPendingTextNote(null);
+      setPendingTextDraft('');
+    }
+  }, [activeTool]);
   const [pencilOnly, setPencilOnly] = useState(false);
   const [fingerDraw, setFingerDraw] = useState(appSettings.fingerDraw ?? false);
   const [detectedInput, setDetectedInput] = useState<'pencil' | 'hand' | null>(null);
@@ -480,9 +495,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
       if (targetEl) {
         const hitEl = targetEl.querySelector<HTMLElement>('.pdf-jump-hit, .hl-pulse');
         if (hitEl) {
-          hitEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          smoothScrollElementIntoView(scrollerRef.current, hitEl, { block: 'center' });
         } else {
-          targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          smoothScrollElementIntoView(scrollerRef.current, targetEl, { block: 'start' });
         }
         setCurrentPage(jumpTarget.pageNumber);
       }
@@ -522,10 +537,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
     (targetPage: number) => {
       const clamped = Math.max(1, Math.min(pageCount || 1, targetPage));
       setCurrentPage(clamped);
-      pageRefsMap.current.get(clamped)?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'start',
-      });
+      smoothScrollElementIntoView(
+        scrollerRef.current,
+        pageRefsMap.current.get(clamped),
+        { block: 'start' }
+      );
     },
     [pageCount]
   );
@@ -2139,7 +2155,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
         </div>
       </PaneToolOptionsPortal>
 
-      <PaneToolOptionsPortal selector="[data-pane-tool-options]">
       {activeDoc && activeTool === 'text-select' && !shapesBarOpen && (
         <div
           className="markup-toolbar"
@@ -2272,10 +2287,80 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
           </div>
         </div>
       )}
-      </PaneToolOptionsPortal>
+
+      {activeDoc && activeTool === 'text-note' && (
+        <div
+          className="markup-toolbar"
+          role="toolbar"
+          aria-label="Add text on PDF"
+          style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+        >
+          {pendingTextNote ? (
+            <form
+              style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const text = pendingTextDraft.trim();
+                if (!text) return;
+                addAnnotation({
+                  documentId: activeDoc.id,
+                  pageNumber: pendingTextNote.pageNumber,
+                  selectedText: text,
+                  annotationType: 'text-note',
+                  color: activeColor,
+                  strokeColor,
+                  rects: [
+                    {
+                      x: Math.min(0.85, Math.max(0, pendingTextNote.x)),
+                      y: Math.min(0.94, Math.max(0, pendingTextNote.y)),
+                      width: 0.18,
+                      height: 0.04,
+                    },
+                  ],
+                  comment: text,
+                });
+                setPendingTextNote(null);
+                setPendingTextDraft('');
+              }}
+            >
+              <input
+                type="text"
+                value={pendingTextDraft}
+                onChange={(e) => setPendingTextDraft(e.target.value)}
+                placeholder={`Type text for page ${pendingTextNote.pageNumber}…`}
+                autoFocus
+                style={{
+                  flex: 1,
+                  minWidth: 140,
+                  padding: '4px 10px',
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: 6,
+                  fontSize: 13,
+                }}
+              />
+              <button type="submit" className="btn btn-primary btn-xs">
+                Add Text
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => {
+                  setPendingTextNote(null);
+                  setPendingTextDraft('');
+                }}
+              >
+                Cancel
+              </button>
+            </form>
+          ) : (
+            <span className="text-xs muted-text">
+              Tap anywhere on the PDF page to add text.
+            </span>
+          )}
+        </div>
+      )}
 
       {activeDoc && activeTool === 'capture-area' && (
-        <PaneToolOptionsPortal selector="[data-pane-tool-options]">
         <div
           className="markup-toolbar"
           role="toolbar"
@@ -2322,10 +2407,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
             </button>
           </div>
         </div>
-        </PaneToolOptionsPortal>
       )}
 
-      <PaneToolOptionsPortal selector="[data-pane-tool-options]">
       {activeDoc &&
         (shapesBarOpen ||
           activeTool === 'ink' ||
@@ -2338,51 +2421,90 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
             className="markup-toolbar"
             role="toolbar"
             aria-label="Shape and stroke options"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'nowrap',
+              gap: 10,
+              overflowX: 'auto',
+              scrollbarWidth: 'none',
+            }}
           >
-            <div className="markup-tools-group">
-              <button
-                type="button"
-                className={`icon-btn ${activeTool === 'rect' ? 'active' : ''}`}
-                onClick={() => setActiveTool('rect')}
-                title="Rectangle"
-              >
-                <Square size={15} />
-              </button>
-              <button
-                type="button"
-                className={`icon-btn ${activeTool === 'ellipse' ? 'active' : ''}`}
-                onClick={() => setActiveTool('ellipse')}
-                title="Circle / Ellipse"
-              >
-                <Circle size={15} />
-              </button>
-              <button
-                type="button"
-                className={`icon-btn ${activeTool === 'triangle' ? 'active' : ''}`}
-                onClick={() => setActiveTool('triangle')}
-                title="Triangle"
-              >
-                <Triangle size={15} />
-              </button>
-              <button
-                type="button"
-                className={`icon-btn ${activeTool === 'arrow' ? 'active' : ''}`}
-                onClick={() => setActiveTool('arrow')}
-                title="Arrow"
-              >
-                <ArrowUpRight size={15} />
-              </button>
-              <button
-                type="button"
-                className={`icon-btn ${activeTool === 'line' ? 'active' : ''}`}
-                onClick={() => setActiveTool('line')}
-                title="Line"
-              >
-                <Minus size={15} />
-              </button>
-            </div>
+            {(shapesBarOpen ||
+              activeTool === 'rect' ||
+              activeTool === 'ellipse' ||
+              activeTool === 'triangle' ||
+              activeTool === 'arrow' ||
+              activeTool === 'line') && (
+              <>
+                <div
+                  className="markup-tools-group"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    flexWrap: 'nowrap',
+                    flexShrink: 0,
+                    gap: 4,
+                  }}
+                >
+                  <button
+                    type="button"
+                    className={`icon-btn ${activeTool === 'rect' ? 'active' : ''}`}
+                    onClick={() => setActiveTool('rect')}
+                    title="Rectangle"
+                  >
+                    <Square size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn ${activeTool === 'ellipse' ? 'active' : ''}`}
+                    onClick={() => setActiveTool('ellipse')}
+                    title="Circle / Ellipse"
+                  >
+                    <Circle size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn ${activeTool === 'triangle' ? 'active' : ''}`}
+                    onClick={() => setActiveTool('triangle')}
+                    title="Triangle"
+                  >
+                    <Triangle size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn ${activeTool === 'arrow' ? 'active' : ''}`}
+                    onClick={() => setActiveTool('arrow')}
+                    title="Arrow"
+                  >
+                    <ArrowUpRight size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn ${activeTool === 'line' ? 'active' : ''}`}
+                    onClick={() => setActiveTool('line')}
+                    title="Line"
+                  >
+                    <Minus size={15} />
+                  </button>
+                </div>
+                <span
+                  className="toolbar-divider"
+                  style={{ width: 1, height: 18, flexShrink: 0 }}
+                />
+              </>
+            )}
 
-            <div className="markup-tools-group">
+            <div
+              className="markup-tools-group"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                flexWrap: 'nowrap',
+                flexShrink: 0,
+                gap: 6,
+              }}
+            >
               {INK_STROKE_COLORS.map((hex) => (
                 <button
                   key={hex}
@@ -2529,7 +2651,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
           </div>
         </div>
       )}
-      </PaneToolOptionsPortal>
 
       {compareOpen && (
         <div className="digest-drawer">
@@ -3259,9 +3380,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
             <button
               type="button"
               className={`icon-btn ${
-                activeTool === 'text-select' ? 'active' : ''
+                activeTool === 'text-select' && !magicPencilActive ? 'active' : ''
               }`}
               onClick={() => {
+                if (magicPencilActive) {
+                  cancelPendingLink();
+                  setMagicPencilActive(false);
+                }
                 setActiveTool('text-select');
                 setShapesBarOpen(false);
                 setJumpHighlight(null);
@@ -3297,8 +3422,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
                 pdfPen: (
             <button
               type="button"
-              className={`icon-btn ${activeTool === 'ink' ? 'active' : ''}`}
+              className={`icon-btn ${
+                activeTool === 'ink' && !magicPencilActive ? 'active' : ''
+              }`}
               onClick={() => {
+                if (magicPencilActive) {
+                  cancelPendingLink();
+                  setMagicPencilActive(false);
+                }
                 setActiveTool('ink');
                 setShapesBarOpen(false);
                 setJumpHighlight(null);
@@ -3314,9 +3445,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
             <button
               type="button"
               className={`icon-btn ${
-                activeTool === 'capture-area' ? 'active' : ''
+                activeTool === 'capture-area' && !magicPencilActive ? 'active' : ''
               }`}
               onClick={() => {
+                if (magicPencilActive) {
+                  cancelPendingLink();
+                  setMagicPencilActive(false);
+                }
                 setActiveTool('capture-area');
                 setShapesBarOpen(false);
                 setJumpHighlight(null);
@@ -3331,8 +3466,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
                 pdfMove: (
             <button
               type="button"
-              className={`icon-btn ${activeTool === 'move' ? 'active' : ''}`}
+              className={`icon-btn ${
+                activeTool === 'move' && !magicPencilActive ? 'active' : ''
+              }`}
               onClick={() => {
+                if (magicPencilActive) {
+                  cancelPendingLink();
+                  setMagicPencilActive(false);
+                }
                 setActiveTool('move');
                 setShapesBarOpen(false);
                 setJumpHighlight(null);
@@ -3348,15 +3489,20 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
             <button
               type="button"
               className={`icon-btn ${
-                activeTool === 'rect' ||
-                activeTool === 'ellipse' ||
-                activeTool === 'triangle' ||
-                activeTool === 'arrow' ||
-                activeTool === 'line'
+                !magicPencilActive &&
+                (activeTool === 'rect' ||
+                  activeTool === 'ellipse' ||
+                  activeTool === 'triangle' ||
+                  activeTool === 'arrow' ||
+                  activeTool === 'line')
                   ? 'active'
                   : ''
               }`}
               onClick={() => {
+                if (magicPencilActive) {
+                  cancelPendingLink();
+                  setMagicPencilActive(false);
+                }
                 setJumpHighlight(null);
                 setPulsingAnnotationId(null);
                 window.dispatchEvent(new CustomEvent('agrasandhani:clear-ws-selection'));
@@ -3378,11 +3524,40 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
               <Square size={16} />
             </button>
                 ),
+                pdfText: (
+            <button
+              type="button"
+              className={`icon-btn ${
+                activeTool === 'text-note' && !magicPencilActive ? 'active' : ''
+              }`}
+              onClick={() => {
+                if (magicPencilActive) {
+                  cancelPendingLink();
+                  setMagicPencilActive(false);
+                }
+                setActiveTool('text-note');
+                setShapesBarOpen(false);
+                setJumpHighlight(null);
+                setPulsingAnnotationId(null);
+                window.dispatchEvent(new CustomEvent('agrasandhani:clear-ws-selection'));
+              }}
+              title="Add Text on PDF"
+              aria-label="Add Text on PDF"
+            >
+              <Type size={16} />
+            </button>
+                ),
                 pdfEraser: (
             <button
               type="button"
-              className={`icon-btn ${activeTool === 'eraser' ? 'active' : ''}`}
+              className={`icon-btn ${
+                activeTool === 'eraser' && !magicPencilActive ? 'active' : ''
+              }`}
               onClick={() => {
+                if (magicPencilActive) {
+                  cancelPendingLink();
+                  setMagicPencilActive(false);
+                }
                 setActiveTool('eraser');
                 setShapesBarOpen(false);
                 setJumpHighlight(null);
@@ -3501,21 +3676,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
             });
           }}
         >
-          {scrollIndicators.length > 0 && (
-            <div className="pdf-scroll-indicators" aria-label="Document markers">
-              {scrollIndicators.map((ind) => (
-                <button
-                  key={ind.key}
-                  type="button"
-                  className={`pdf-scroll-indicator-dot kind-${ind.kind}`}
-                  style={{ top: `${ind.topPercent}%` }}
-                  title={ind.label}
-                  aria-label={ind.label}
-                  onClick={() => goToPage(ind.pageNumber)}
-                />
-              ))}
-            </div>
-          )}
           {activeDoc ? (
             isLoadingPdf ? (
               <LoadingPage compact message={`Loading ${activeDoc.title}…`} />
@@ -3575,7 +3735,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
                         capturedArea={capturedArea}
                         captureShapeMode={captureShapeMode}
                         onChangeCapturedArea={setCapturedArea}
-                        onCreateCapturedArea={(area) => setCapturedArea(area)}
+                        onCreateCapturedArea={(area) => {
+                          setActiveTool('capture-area');
+                          setCaptureShapeMode('rect');
+                          setCapturedArea(area);
+                        }}
                         onSendCapturedArea={(area) =>
                           void handleSendAreaToWorkspace(area)
                         }
@@ -3605,7 +3769,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
                             shape,
                           });
                         }}
-                        onPlaceTextNote={() => undefined}
+                        onPlaceTextNote={(pg, nx, ny) => {
+                          setPendingTextNote({ pageNumber: pg, x: nx, y: ny });
+                          setPendingTextDraft('');
+                        }}
                         spaceLinks={activeWorkspace?.links ?? []}
                         magicPencilActive={magicPencilActive}
                         pendingLinkSource={pendingLinkSource}
@@ -3617,6 +3784,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
                         onClearAnnotationSelection={() => setSelectedAnnotationId(null)}
                         onMoveAnnotation={handleMoveAnnotation}
                         onEraseAnnotation={deleteAnnotation}
+                        onSwitchToEraser={() => {
+                          setActiveTool('eraser');
+                          setShapesBarOpen(false);
+                        }}
                         onSelectText={(sel) => {
                           setTextSelection(sel);
                         }}
@@ -3674,6 +3845,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
             </div>
           )}
         </div>
+        {scrollIndicators.length > 0 && (
+          <div className="pdf-scroll-indicators" aria-label="Document markers">
+            {scrollIndicators.map((ind) => (
+              <button
+                key={ind.key}
+                type="button"
+                className={`pdf-scroll-indicator-dot kind-${ind.kind}`}
+                style={{ top: `${ind.topPercent}%` }}
+                title={ind.label}
+                aria-label={ind.label}
+                onClick={() => goToPage(ind.pageNumber)}
+              />
+            ))}
+          </div>
+        )}
       </div>
 
       {webModalOpen && (

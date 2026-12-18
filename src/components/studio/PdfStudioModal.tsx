@@ -419,108 +419,42 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
             </button>
           </div>
 
-          <div className="pdf-studio-suggestions">
-            <span className="pdf-suggest-label">
-              Suggestions — what you can do:
-            </span>
-            <div className="pdf-suggest-chips">
-              <button
-                type="button"
-                className={`pdf-suggest-chip ${tab === 'create' ? 'active' : ''}`}
-                onClick={() => setTab('create')}
-              >
-                <FilePlus size={13} />
-                <span>Make PDF</span>
-              </button>
-              <button
-                type="button"
-                className={`pdf-suggest-chip ${tab === 'pages' ? 'active' : ''}`}
-                onClick={() => setTab('pages')}
-              >
-                <RotateCw size={13} />
-                <span>Edit / Split / Watermark</span>
-              </button>
-              <button
-                type="button"
-                className={`pdf-suggest-chip ${tab === 'summary' ? 'active' : ''}`}
-                onClick={() => setTab('summary')}
-              >
-                <FileText size={13} />
-                <span>Summarize PDF</span>
-              </button>
-              <button
-                type="button"
-                className={`pdf-suggest-chip ${tab === 'merge' ? 'active' : ''}`}
-                onClick={() => setTab('merge')}
-              >
-                <Layers size={13} />
-                <span>Merge PDFs</span>
-              </button>
-              <button
-                type="button"
-                className={`pdf-suggest-chip ${tab === 'compare' ? 'active' : ''}`}
-                onClick={() => setTab('compare')}
-              >
-                <Columns2 size={13} />
-                <span>Compare</span>
-              </button>
-              <button
-                type="button"
-                className={`pdf-suggest-chip ${tab === 'redact' ? 'active' : ''}`}
-                onClick={() => setTab('redact')}
-              >
-                <Download size={13} />
-                <span>Export Annotated</span>
-              </button>
-            </div>
-          </div>
-
           <div
             className="auth-tabs"
-            style={{ gridTemplateColumns: 'repeat(6, 1fr)' }}
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 4,
+              marginBottom: 12,
+            }}
           >
-            <button
-              type="button"
-              className={`auth-tab ${tab === 'create' ? 'active' : ''}`}
-              onClick={() => setTab('create')}
-            >
-              Make PDF
-            </button>
-            <button
-              type="button"
-              className={`auth-tab ${tab === 'pages' ? 'active' : ''}`}
-              onClick={() => setTab('pages')}
-            >
-              Edit Pages
-            </button>
-            <button
-              type="button"
-              className={`auth-tab ${tab === 'merge' ? 'active' : ''}`}
-              onClick={() => setTab('merge')}
-            >
-              Merge
-            </button>
-            <button
-              type="button"
-              className={`auth-tab ${tab === 'compare' ? 'active' : ''}`}
-              onClick={() => setTab('compare')}
-            >
-              Compare
-            </button>
-            <button
-              type="button"
-              className={`auth-tab ${tab === 'redact' ? 'active' : ''}`}
-              onClick={() => setTab('redact')}
-            >
-              PDF Export
-            </button>
-            <button
-              type="button"
-              className={`auth-tab ${tab === 'summary' ? 'active' : ''}`}
-              onClick={() => setTab('summary')}
-            >
-              Summary
-            </button>
+            {[
+              { id: 'create' as const, label: 'Make PDF', icon: <FilePlus size={13} /> },
+              { id: 'pages' as const, label: 'Edit Pages', icon: <RotateCw size={13} /> },
+              { id: 'merge' as const, label: 'Merge', icon: <Layers size={13} /> },
+              { id: 'compare' as const, label: 'Compare', icon: <Columns2 size={13} /> },
+              { id: 'redact' as const, label: 'Export PDF', icon: <Download size={13} /> },
+              { id: 'summary' as const, label: 'Summary', icon: <FileText size={13} /> },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`auth-tab ${tab === item.id ? 'active' : ''}`}
+                onClick={() => setTab(item.id)}
+                style={{
+                  flex: '1 1 auto',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  whiteSpace: 'nowrap',
+                  padding: '6px 10px',
+                }}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
           </div>
         </>
       )}
@@ -1038,7 +972,12 @@ export const PdfStudioModal: React.FC<PdfStudioModalProps> = ({
     <div className="modal-backdrop" role="dialog" aria-modal="true">
       <div
         className="modal-card"
-        style={{ maxWidth: 680, maxHeight: '88vh', overflowY: 'auto' }}
+        style={{
+          width: 'min(680px, calc(100vw - 32px))',
+          maxWidth: 680,
+          maxHeight: '88vh',
+          overflowY: 'auto',
+        }}
       >
         {body}
       </div>

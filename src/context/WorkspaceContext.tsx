@@ -67,6 +67,7 @@ import {
   remapSpaceLinks,
   DEFAULT_LINK_COLOR,
   DEFAULT_LINK_RELATION,
+  DEFAULT_LINK_WIDTH,
   type CreateSpaceLinkOptions,
 } from '../lib/links';
 import { buildTextPdfBytes } from '../lib/sampleData';
@@ -137,6 +138,8 @@ interface WorkspaceContextValue {
   pendingLinkSource: LinkEndpoint | null;
   linkColor: string;
   setLinkColor: React.Dispatch<React.SetStateAction<string>>;
+  linkWidth: number;
+  setLinkWidth: React.Dispatch<React.SetStateAction<number>>;
   linkRelation: string;
   setLinkRelation: React.Dispatch<React.SetStateAction<string>>;
   selectedSpaceLinkId: string | null;
@@ -276,6 +279,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   const [magicPencilActive, setMagicPencilActive] = useState(false);
   const [pendingLinkSource, setPendingLinkSource] = useState<LinkEndpoint | null>(null);
   const [linkColor, setLinkColor] = useState(DEFAULT_LINK_COLOR);
+  const [linkWidth, setLinkWidth] = useState<number>(DEFAULT_LINK_WIDTH);
   const [linkRelation, setLinkRelation] = useState<string>(DEFAULT_LINK_RELATION);
   const [selectedSpaceLinkId, setSelectedSpaceLinkId] = useState<string | null>(null);
   const [repairLinkId, setRepairLinkId] = useState<string | null>(null);
@@ -344,23 +348,17 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     (ws: WorkspaceData) => {
       latestWorkspaceRef.current = ws;
       setSyncState('saving');
-      // Crash-safe journal first (synchronous, throttled to 250ms): if the
-      // app is killed inside the debounce window below, loadWorkspaceData
-      // recovers this journaled state on next launch — on every platform.
-      const now = Date.now();
-      if (now - lastJournalAtRef.current >= 250) {
+      // Crash-safe journal (deferred slightly so rapid ink strokes never
+      // stall pointerup with synchronous JSON.stringify of the whole workspace).
+      if (journalTimerRef.current) {
+        window.clearTimeout(journalTimerRef.current);
+      }
+      journalTimerRef.current = window.setTimeout(() => {
+        journalTimerRef.current = null;
+        const now = Date.now();
         lastJournalAtRef.current = now;
         writeWorkspaceJournal(ws, now);
-      } else {
-        if (journalTimerRef.current) {
-          window.clearTimeout(journalTimerRef.current);
-        }
-        journalTimerRef.current = window.setTimeout(() => {
-          journalTimerRef.current = null;
-          lastJournalAtRef.current = Date.now();
-          writeWorkspaceJournal(ws, Date.now());
-        }, 250);
-      }
+      }, 120);
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
       }
@@ -1900,6 +1898,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         projectId: base.project.id,
         relation,
         color: options?.color ?? linkColor,
+        width: options?.width ?? linkWidth,
       });
       if (!created) return null;
       const now = new Date().toISOString();
@@ -2155,6 +2154,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         projectId: base.project.id,
         relation: linkRelation,
         color: linkColor,
+        width: linkWidth,
         now,
       });
       const candidate: WorkspaceData = {
@@ -2366,6 +2366,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         projectId: base.project.id,
         relation: linkRelation,
         color: linkColor,
+        width: linkWidth,
         now,
       });
       if (!link) return null;
@@ -2638,6 +2639,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         pendingLinkSource,
         linkColor,
         setLinkColor,
+        linkWidth,
+        setLinkWidth,
         linkRelation,
         setLinkRelation,
         selectedSpaceLinkId,

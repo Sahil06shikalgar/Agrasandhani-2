@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { GripVertical } from 'lucide-react';
 
 /**
@@ -148,16 +148,46 @@ export interface BarPosition {
  */
 export function useFloatingBarDrag(
   storageKey: string,
-  opts?: { fixed?: boolean }
+  opts?: { fixed?: boolean; barRef?: React.RefObject<HTMLElement | null> }
 ) {
   const [pos, setPos] = useState<BarPosition | null>(() => {
     try {
       const raw = localStorage.getItem(storageKey);
-      return raw ? (JSON.parse(raw) as BarPosition) : null;
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<BarPosition>;
+      if (typeof parsed.x === 'number' && Number.isFinite(parsed.x) && typeof parsed.y === 'number' && Number.isFinite(parsed.y)) {
+        return { x: parsed.x, y: parsed.y };
+      }
+      return null;
     } catch {
       return null;
     }
   });
+  const barRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!pos) return;
+    const clampToBounds = () => {
+      const bar = opts?.barRef?.current ?? barRef.current;
+      if (!bar) return;
+      const br = bar.getBoundingClientRect();
+      if (br.width === 0 || br.height === 0) return;
+      const cr = opts?.fixed
+        ? { width: window.innerWidth, height: window.innerHeight }
+        : ((bar.offsetParent as HTMLElement | null)?.getBoundingClientRect() ?? null);
+      if (!cr || cr.width === 0 || cr.height === 0) return;
+      const maxX = Math.max(0, cr.width - br.width);
+      const maxY = Math.max(0, cr.height - br.height);
+      const nextX = Math.min(Math.max(0, pos.x), maxX);
+      const nextY = Math.min(Math.max(0, pos.y), maxY);
+      if (Math.abs(nextX - pos.x) > 1 || Math.abs(nextY - pos.y) > 1) {
+        setPos({ x: nextX, y: nextY });
+      }
+    };
+    clampToBounds();
+    window.addEventListener('resize', clampToBounds);
+    return () => window.removeEventListener('resize', clampToBounds);
+  }, [pos, opts?.fixed, opts?.barRef]);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -177,6 +207,7 @@ export function useFloatingBarDrag(
       '.floating-left-rail, .floating-right-rail'
     );
     if (!bar) return;
+    barRef.current = bar;
     const br = bar.getBoundingClientRect();
     // Screen-fixed bars (position:fixed) have no offsetParent; drag in
     // viewport coordinates so the stored position stays put on screen
