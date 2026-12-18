@@ -1,4 +1,4 @@
-import type { Point2D } from '../types/agrasandhani';
+import type { InkStyle, Point2D } from '../types/agrasandhani';
 
 export type DetectedInputKind = 'pencil' | 'hand' | 'palm' | 'mouse';
 
@@ -235,7 +235,49 @@ export function getSmoothedPressure(
 }
 
 /**
- * Draws a smooth quadratic-Bezier pressure-sensitive stroke into `ctx`.
+ * Computes per-segment width and opacity for Pen, Highlighter, and Calligraphy
+ * (pressure + Apple Pencil tiltX/tiltY) nib styles.
+ */
+export function computeStrokeSegmentStyle(
+  style: InkStyle,
+  baseWidth: number,
+  prevPt?: Pick<Point2D, 'p' | 'tiltX' | 'tiltY'>,
+  currPt?: Pick<Point2D, 'p' | 'tiltX' | 'tiltY'>
+): { lineWidth: number; alpha: number } {
+  if (style === 'highlighter') {
+    return {
+      lineWidth: Math.max(4, baseWidth * 3.2),
+      alpha: 0.34,
+    };
+  }
+  const hasPressure = prevPt?.p !== undefined || currPt?.p !== undefined;
+  const prevP = prevPt?.p ?? 0.45;
+  const currP = currPt?.p ?? 0.45;
+  const avgP = (prevP + currP) * 0.5;
+
+  if (style === 'calligraphy') {
+    const tx = currPt?.tiltX ?? prevPt?.tiltX ?? 0;
+    const ty = currPt?.tiltY ?? prevPt?.tiltY ?? 0;
+    const tiltDeg = Math.min(90, Math.hypot(tx, ty));
+    const tiltFactor = tiltDeg / 90;
+    const widthScale = (hasPressure ? 0.35 + avgP * 0.9 : 0.85) + tiltFactor * 0.75;
+    return {
+      lineWidth: Math.max(0.8, baseWidth * widthScale),
+      alpha: hasPressure ? Math.min(1, 0.84 + avgP * 0.16) : 0.96,
+    };
+  }
+
+  if (!hasPressure) {
+    return { lineWidth: baseWidth, alpha: 1 };
+  }
+  return {
+    lineWidth: Math.max(0.8, baseWidth * (0.45 + avgP * 0.95)),
+    alpha: Math.min(1, 0.78 + avgP * 0.22),
+  };
+}
+
+/**
+ * Draws a smooth quadratic-Bezier pressure- and tilt-sensitive stroke into `ctx`.
  * Coordinates in `points` are scaled by (`scaleX`, `scaleY`).
  */
 export function drawSmoothInkStroke(
@@ -246,7 +288,8 @@ export function drawSmoothInkStroke(
   scaleX = 1,
   scaleY = 1,
   offsetX = 0,
-  offsetY = 0
+  offsetY = 0,
+  style: InkStyle = 'pen'
 ): void {
   if (points.length === 0) return;
 
@@ -260,19 +303,23 @@ export function drawSmoothInkStroke(
   ctx.lineJoin = 'round';
 
   if (points.length === 1) {
-    const p = points[0].p ?? 0.5;
-    const r = Math.max(0.75, baseWidth * (points[0].p !== undefined ? 0.45 + p * 0.9 : 0.5));
+    const seg = computeStrokeSegmentStyle(style, baseWidth, points[0], points[0]);
+    ctx.globalAlpha = seg.alpha;
     ctx.beginPath();
-    ctx.arc(px(points[0]), py(points[0]), r * 0.5, 0, Math.PI * 2);
+    ctx.arc(px(points[0]), py(points[0]), seg.lineWidth * 0.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
     return;
   }
 
   const hasPressure = points.some((pt) => pt.p !== undefined);
-  if (!hasPressure) {
+  const useSinglePath =
+    style === 'highlighter' || (style === 'pen' && !hasPressure);
+  if (useSinglePath) {
+    const seg = computeStrokeSegmentStyle(style, baseWidth, points[0], points[0]);
     ctx.beginPath();
-    ctx.lineWidth = baseWidth;
+    ctx.lineWidth = seg.lineWidth;
+    ctx.globalAlpha = seg.alpha;
     ctx.moveTo(px(points[0]), py(points[0]));
     for (let i = 1; i < points.length - 1; i++) {
       const midX = (px(points[i]) + px(points[i + 1])) * 0.5;
@@ -295,13 +342,11 @@ export function drawSmoothInkStroke(
     const cy = py(curr);
     const endX = next ? (cx + px(next)) * 0.5 : cx;
     const endY = next ? (cy + py(next)) * 0.5 : cy;
-    const prevP = points[i - 1].p ?? 0.45;
-    const currP = curr.p ?? 0.45;
-    const avgP = (prevP + currP) * 0.5;
+    const seg = computeStrokeSegmentStyle(style, baseWidth, points[i - 1], curr);
 
     ctx.beginPath();
-    ctx.lineWidth = Math.max(0.8, baseWidth * (0.45 + avgP * 0.95));
-    ctx.globalAlpha = Math.min(1, 0.78 + avgP * 0.22);
+    ctx.lineWidth = seg.lineWidth;
+    ctx.globalAlpha = seg.alpha;
     ctx.moveTo(prevMidX, prevMidY);
     ctx.quadraticCurveTo(cx, cy, endX, endY);
     ctx.stroke();

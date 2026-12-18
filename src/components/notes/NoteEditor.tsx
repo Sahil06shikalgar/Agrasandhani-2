@@ -37,7 +37,7 @@ import {
 } from '../../lib/zoomBridge';
 import { RailTool, RailBarGrip, computeReorderFromMidpoints, useFloatingBarDrag } from '../common/RailTool';
 import { placePopover } from '../common/popoverPlacement';
-import type { LinkEndpoint, NoteItem, Point2D } from '../../types/agrasandhani';
+import type { InkStyle, LinkEndpoint, NoteItem, Point2D } from '../../types/agrasandhani';
 import {
   buildWhipPath,
   endpointsEqual,
@@ -47,6 +47,7 @@ import {
 } from '../../lib/links';
 import {
   attachTouchDrawingGuard,
+  computeStrokeSegmentStyle,
   createPencilDoubleTapDetector,
   createPencilTracker,
   getSmoothedPressure,
@@ -472,6 +473,9 @@ export const NoteEditor: React.FC = () => {
   } | null>(null);
   const isErasingRef = useRef(false);
   const lastLiveMidRef = useRef<{ x: number; y: number } | null>(null);
+  const [inkStyle, setInkStyle] = useState<InkStyle>('pen');
+  const [inkWidth, setInkWidth] = useState(2.5);
+  const [penHover, setPenHover] = useState<{ x: number; y: number } | null>(null);
   const isInkModeRef = useRef(isInkMode);
   isInkModeRef.current = isInkMode;
   const pencilOnlyRef = useRef(pencilOnly);
@@ -1906,21 +1910,38 @@ export const NoteEditor: React.FC = () => {
                     }
 
                     const p0 = getSmoothedPressure(e.pressure, undefined, e.pointerType);
-                    activeInkPointsRef.current = [{ x, y, p: p0 }];
+                    const pt0: Point2D = {
+                      x,
+                      y,
+                      p: p0,
+                      tiltX: e.pointerType === 'pen' ? e.tiltX : undefined,
+                      tiltY: e.pointerType === 'pen' ? e.tiltY : undefined,
+                    };
+                    activeInkPointsRef.current = [pt0];
                     lastLiveMidRef.current = { x, y };
                     const ctx = liveCanvas?.getContext('2d') ?? null;
                     liveInkCtxRef.current = ctx;
                     if (ctx) {
+                      const seg = computeStrokeSegmentStyle(inkStyle, inkWidth, pt0, pt0);
                       ctx.save();
                       ctx.fillStyle = inkColor;
+                      ctx.globalAlpha = seg.alpha;
                       ctx.beginPath();
-                      ctx.arc(x, y, Math.max(1, 2.5 * (p0 !== undefined ? 0.5 + p0 * 0.85 : 0.6) * 0.5), 0, Math.PI * 2);
+                      ctx.arc(x, y, seg.lineWidth * 0.5, 0, Math.PI * 2);
                       ctx.fill();
                       ctx.restore();
                     }
                   }}
                   onPointerMove={(e) => {
                     if (!isInkMode) return;
+                    if (e.pointerType === 'pen' && e.buttons === 0 && !activeInkPointerRef.current) {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      if (r.width > 0 && r.height > 0) {
+                        setPenHover({ x: e.clientX - r.left, y: e.clientY - r.top });
+                      }
+                      return;
+                    }
+                    if (penHover) setPenHover(null);
                     if (
                       !activeInkPointerRef.current ||
                       e.pointerId !== activeInkPointerRef.current.id ||
@@ -1960,22 +1981,22 @@ export const NoteEditor: React.FC = () => {
                         prev?.p,
                         ev.pointerType
                       );
-                      pts.push({ x: sx, y: sy, p: pressure });
+                      const currPt: Point2D = {
+                        x: sx,
+                        y: sy,
+                        p: pressure,
+                        tiltX: ev.pointerType === 'pen' ? ev.tiltX : undefined,
+                        tiltY: ev.pointerType === 'pen' ? ev.tiltY : undefined,
+                      };
+                      pts.push(currPt);
                       if (ctx && prev) {
                         const midX = (prev.x + sx) * 0.5;
                         const midY = (prev.y + sy) * 0.5;
                         const startMid = lastLiveMidRef.current ?? { x: prev.x, y: prev.y };
-                        const avgP =
-                          pressure !== undefined
-                            ? ((prev.p ?? pressure) + pressure) * 0.5
-                            : undefined;
+                        const seg = computeStrokeSegmentStyle(inkStyle, inkWidth, prev, currPt);
                         ctx.beginPath();
-                        ctx.lineWidth =
-                          avgP !== undefined
-                            ? Math.max(1, 2.5 * (0.5 + avgP * 0.9))
-                            : 2.5;
-                        ctx.globalAlpha =
-                          avgP !== undefined ? Math.min(1, 0.78 + avgP * 0.22) : 1;
+                        ctx.lineWidth = seg.lineWidth;
+                        ctx.globalAlpha = seg.alpha;
                         ctx.moveTo(startMid.x, startMid.y);
                         ctx.quadraticCurveTo(prev.x, prev.y, midX, midY);
                         ctx.stroke();
@@ -2025,7 +2046,8 @@ export const NoteEditor: React.FC = () => {
                         ...(activeNote.inkStrokes ?? []),
                         {
                           color: inkColor,
-                          width: 2.5,
+                          width: inkWidth,
+                          style: inkStyle,
                           points: committed,
                         },
                       ];
@@ -2067,20 +2089,27 @@ export const NoteEditor: React.FC = () => {
                         ...(activeNote.inkStrokes ?? []),
                         {
                           color: inkColor,
-                          width: 2.5,
+                          width: inkWidth,
+                          style: inkStyle,
                           points: pts,
                         },
                       ];
                       updateNote(activeNote.id, { inkStrokes: nextStrokes });
                     }
                   }}
+                  onPointerLeave={() => setPenHover(null)}
                 >
                   {(activeNote.inkStrokes ?? []).map((stroke, idx) => (
                     <polyline
                       key={`note_ink_${idx}`}
                       fill="none"
                       stroke={stroke.color}
-                      strokeWidth={stroke.width}
+                      strokeWidth={
+                        stroke.style === 'highlighter'
+                          ? Math.max(4, stroke.width * 3.2)
+                          : stroke.width
+                      }
+                      strokeOpacity={stroke.style === 'highlighter' ? 0.34 : 1}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       points={stroke.points
@@ -2094,6 +2123,39 @@ export const NoteEditor: React.FC = () => {
                   className="notes-live-ink-canvas"
                   aria-hidden="true"
                 />
+                {penHover && isInkMode && (
+                  <div
+                    className="pencil-hover-ring"
+                    aria-hidden="true"
+                    style={{
+                      position: 'absolute',
+                      left: penHover.x,
+                      top: penHover.y,
+                      width: isEraserMode
+                        ? Math.max(18, eraseRadius * 1.5)
+                        : inkStyle === 'highlighter'
+                          ? Math.max(10, inkWidth * 3.2)
+                          : Math.max(6, inkWidth + 3),
+                      height: isEraserMode
+                        ? Math.max(18, eraseRadius * 1.5)
+                        : inkStyle === 'highlighter'
+                          ? Math.max(10, inkWidth * 3.2)
+                          : Math.max(6, inkWidth + 3),
+                      transform: 'translate(-50%, -50%)',
+                      borderRadius: '50%',
+                      pointerEvents: 'none',
+                      zIndex: 40,
+                      border: isEraserMode
+                        ? '1.5px dashed #ef4444'
+                        : `1.5px solid ${inkColor}`,
+                      background: isEraserMode
+                        ? 'rgba(239, 68, 68, 0.10)'
+                        : inkStyle === 'highlighter'
+                          ? `${inkColor}44`
+                          : `${inkColor}22`,
+                    }}
+                  />
+                )}
                 {pencilTapHint && (
                   <div
                     className="pencil-tap-hint"
@@ -2184,6 +2246,34 @@ export const NoteEditor: React.FC = () => {
               <PaneToolOptionsPortal>
                 <div className="pane-tool-options">
                   <span className="pane-tool-options-label">Pen</span>
+                  {(
+                    [
+                      { id: 'pen', label: 'Pen' },
+                      { id: 'highlighter', label: 'Marker' },
+                      { id: 'calligraphy', label: 'Nib' },
+                    ] as const
+                  ).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className={`btn btn-xs ${inkStyle === s.id ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => setInkStyle(s.id)}
+                      aria-pressed={inkStyle === s.id}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                  {[2, 4, 7].map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      className={`btn btn-xs ${Math.round(inkWidth) === w ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => setInkWidth(w)}
+                      aria-label={`Stroke width ${w}px`}
+                    >
+                      {w}px
+                    </button>
+                  ))}
                   {PEN_COLORS.map((color) => (
                     <button
                       key={color}

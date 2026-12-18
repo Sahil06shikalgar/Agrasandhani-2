@@ -43,12 +43,14 @@ import type {
   ExcerptCard,
   HighlightColor,
   IdeaCard,
+  InkStyle,
   NormalizedRect,
   Point2D,
 } from '../../types/agrasandhani';
 import {
   attachTouchDrawingGuard,
   classifyPointerInput,
+  computeStrokeSegmentStyle,
   createPencilDoubleTapDetector,
   createPencilTracker,
   getSmoothedPressure,
@@ -324,6 +326,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     return 'Pen';
   };
   const [inkColor, setInkColor] = useState('#171717');
+  const [inkWidth, setInkWidth] = useState(2.5);
+  const [inkStyle, setInkStyle] = useState<InkStyle>('pen');
+  const [penHover, setPenHover] = useState<{ x: number; y: number } | null>(null);
   const activeInkPointsRef = useRef<Point2D[] | null>(null);
   const activeInkPointerRef = useRef<{
     id: number;
@@ -953,7 +958,29 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       e.preventDefault();
       return;
     }
-    if (inkMode) {
+    const shouldAutoShiftToDraw =
+      !inkModeRef.current &&
+      e.pointerType === 'pen' &&
+      !magicPencilActive &&
+      !connectSourceId &&
+      !isConnectArming &&
+      !(e.target as HTMLElement).closest('.ws-card, input, textarea, audio, button, .thought-chain-bar');
+
+    if (shouldAutoShiftToDraw) {
+      inkModeRef.current = true;
+      setInkMode(true);
+      setEraserMode(false);
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setPencilTapHint({
+          x: (e.clientX - rect.left + e.currentTarget.scrollLeft) / zoom,
+          y: (e.clientY - rect.top + e.currentTarget.scrollTop) / zoom,
+          label: 'Pen',
+        });
+      }
+    }
+
+    if (inkModeRef.current) {
       if ((e.target as HTMLElement).closest('input, textarea, audio, button')) return;
       if (!eraserMode && wsTrackerRef.current.shouldIgnoreTouch(e.nativeEvent, pencilOnly && !(appSettings.fingerDraw ?? false))) {
         if (pencilOnly && !(appSettings.fingerDraw ?? false) && !(e.target as HTMLElement).closest('.ws-card')) {
@@ -1019,7 +1046,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const p0 = getSmoothedPressure(e.pressure, undefined, e.pointerType);
       const vx0 = e.clientX - rect.left;
       const vy0 = e.clientY - rect.top;
-      activeInkPointsRef.current = [{ x, y, p: p0 }];
+      const pt0: Point2D = {
+        x,
+        y,
+        p: p0,
+        tiltX: e.pointerType === 'pen' ? e.tiltX : undefined,
+        tiltY: e.pointerType === 'pen' ? e.tiltY : undefined,
+      };
+      activeInkPointsRef.current = [pt0];
       lastLiveViewportPtRef.current = { x: vx0, y: vy0, p: p0 };
       lastLiveMidRef.current = { x: vx0, y: vy0 };
       inkViewportRectRef.current = rect;
@@ -1038,11 +1072,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const ctx = liveCanvas?.getContext('2d') ?? null;
       liveInkCtxRef.current = ctx;
       if (ctx) {
+        const seg = computeStrokeSegmentStyle(inkStyle, inkWidth, pt0, pt0);
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.fillStyle = inkColor;
+        ctx.globalAlpha = seg.alpha;
         ctx.beginPath();
-        ctx.arc(vx0, vy0, Math.max(1, (2.5 * zoom * (p0 !== undefined ? 0.55 + p0 * 0.8 : 0.6)) * 0.5), 0, Math.PI * 2);
+        ctx.arc(vx0, vy0, (seg.lineWidth * zoom) * 0.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
@@ -1259,6 +1295,18 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       return;
     }
 
+    if (inkMode && e.pointerType === 'pen' && e.buttons === 0 && !activeInkPointerRef.current) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setPenHover({
+          x: (e.clientX - rect.left + e.currentTarget.scrollLeft) / zoom,
+          y: (e.clientY - rect.top + e.currentTarget.scrollTop) / zoom,
+        });
+      }
+      return;
+    }
+    if (penHover) setPenHover(null);
+
     if (
       inkMode &&
       eraserMode &&
@@ -1280,7 +1328,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       return;
     }
 
-    if (inkMode && activeInkPointsRef.current) {
+    if (inkModeRef.current && activeInkPointsRef.current) {
       if (
         !activeInkPointerRef.current ||
         e.pointerId !== activeInkPointerRef.current.id ||
@@ -1314,7 +1362,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         const prev = pts[pts.length - 1];
         if (prev && Math.hypot(sx - prev.x, sy - prev.y) < 0.45) continue;
         const pressure = getSmoothedPressure(ev.pressure, prev?.p, ev.pointerType);
-        pts.push({ x: sx, y: sy, p: pressure });
+        const currPt: Point2D = {
+          x: sx,
+          y: sy,
+          p: pressure,
+          tiltX: ev.pointerType === 'pen' ? ev.tiltX : undefined,
+          tiltY: ev.pointerType === 'pen' ? ev.tiltY : undefined,
+        };
+        pts.push(currPt);
         const b = liveStrokeBoundsRef.current;
         if (b) {
           if (vx < b.minX) b.minX = vx;
@@ -1327,14 +1382,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           const midX = (prevV.x + vx) * 0.5;
           const midY = (prevV.y + vy) * 0.5;
           const startMid = lastLiveMidRef.current ?? { x: prevV.x, y: prevV.y };
-          const avgP =
-            pressure !== undefined
-              ? ((prevV.p ?? pressure) + pressure) * 0.5
-              : undefined;
+          const seg = computeStrokeSegmentStyle(inkStyle, inkWidth, prev, currPt);
           ctx.beginPath();
-          ctx.lineWidth =
-            (avgP !== undefined ? Math.max(1, 2.5 * (0.5 + avgP * 0.9)) : 2.5) * zoom;
-          ctx.globalAlpha = avgP !== undefined ? Math.min(1, 0.78 + avgP * 0.22) : 1;
+          ctx.lineWidth = seg.lineWidth * zoom;
+          ctx.globalAlpha = seg.alpha;
           ctx.moveTo(startMid.x, startMid.y);
           ctx.quadraticCurveTo(prevV.x, prevV.y, midX, midY);
           ctx.stroke();
@@ -1535,7 +1586,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           const y2 = gesture.y + gesture.height;
           addWorkspaceInkStroke({
             color: inkColor,
-            width: 2.5,
+            width: inkWidth,
+            style: inkStyle,
             points: [
               { ...p0, x: x1, y: y1 },
               { ...p0, x: x2, y: y1 },
@@ -1555,7 +1607,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           : pts;
       addWorkspaceInkStroke({
         color: inkColor,
-        width: 2.5,
+        width: inkWidth,
+        style: inkStyle,
         points: committed,
       });
     }
@@ -1748,7 +1801,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       return;
     }
 
-    if (inkMode && activeInkPointerRef.current) {
+    if (inkModeRef.current && activeInkPointerRef.current) {
       if (
         e &&
         (e.pointerId !== activeInkPointerRef.current.id ||
@@ -2561,6 +2614,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             onPointerMove={handleViewportPointerMove}
             onPointerUp={handleViewportPointerUp}
             onPointerCancel={handleViewportPointerCancel}
+            onPointerLeave={() => setPenHover(null)}
             onDragOver={handleDragOverSupported}
             onDragLeave={() => setIsDropActive(false)}
             onDrop={(e) => {
@@ -2954,13 +3008,52 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       key={`ws_ink_${idx}`}
                       fill="none"
                       stroke={stroke.color}
-                      strokeWidth={stroke.width}
+                      strokeWidth={
+                        stroke.style === 'highlighter'
+                          ? Math.max(4, stroke.width * 3.2)
+                          : stroke.width
+                      }
+                      strokeOpacity={stroke.style === 'highlighter' ? 0.34 : 1}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       points={stroke.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
                     />
                   ))}
                 </svg>
+
+                {penHover && inkMode && (
+                  <div
+                    className="pencil-hover-ring"
+                    aria-hidden="true"
+                    style={{
+                      position: 'absolute',
+                      left: penHover.x,
+                      top: penHover.y,
+                      width: eraserMode
+                        ? Math.max(18, eraseRadius * 1.5)
+                        : inkStyle === 'highlighter'
+                          ? Math.max(10, inkWidth * 3.2)
+                          : Math.max(6, inkWidth + 3),
+                      height: eraserMode
+                        ? Math.max(18, eraseRadius * 1.5)
+                        : inkStyle === 'highlighter'
+                          ? Math.max(10, inkWidth * 3.2)
+                          : Math.max(6, inkWidth + 3),
+                      transform: 'translate(-50%, -50%)',
+                      borderRadius: '50%',
+                      pointerEvents: 'none',
+                      zIndex: 4999,
+                      border: eraserMode
+                        ? '1.5px dashed #ef4444'
+                        : `1.5px solid ${inkColor}`,
+                      background: eraserMode
+                        ? 'rgba(239, 68, 68, 0.10)'
+                        : inkStyle === 'highlighter'
+                          ? `${inkColor}44`
+                          : `${inkColor}22`,
+                    }}
+                  />
+                )}
 
                 {pencilTapHint && (
                   <div
@@ -3579,6 +3672,34 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             <PaneToolOptionsPortal>
               <div className="pane-tool-options">
                 <span className="pane-tool-options-label">Pen</span>
+                {(
+                  [
+                    { id: 'pen', label: 'Pen' },
+                    { id: 'highlighter', label: 'Marker' },
+                    { id: 'calligraphy', label: 'Nib' },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`btn btn-xs ${inkStyle === s.id ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => setInkStyle(s.id)}
+                    aria-pressed={inkStyle === s.id}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+                {[2, 4, 7].map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    className={`btn btn-xs ${Math.round(inkWidth) === w ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setInkWidth(w)}
+                    aria-label={`Stroke width ${w}px`}
+                  >
+                    {w}px
+                  </button>
+                ))}
                 {['#171717', '#2563eb', '#8a5a2b', '#737373', '#ffffff'].map((color) => (
                   <button
                     key={color}

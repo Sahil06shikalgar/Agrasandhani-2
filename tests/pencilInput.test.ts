@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import {
   classifyPointerInput,
+  computeStrokeSegmentStyle,
   createPencilTracker,
   getSmoothedPressure,
   isLikelyPalmTouch,
@@ -478,5 +479,106 @@ describe('Apple Pencil & Palm Rejection Input', () => {
     expect(onEraseAnnotation).not.toHaveBeenCalled();
     expect(onFinishInkStroke).toHaveBeenCalledTimes(1);
     expect(onFinishInkStroke.mock.calls[0][1].points.length).toBeGreaterThanOrEqual(12);
+  });
+
+  it('computes distinct segment styles for pen, highlighter, and tilt-aware calligraphy', () => {
+    const penSeg = computeStrokeSegmentStyle('pen', 3, { p: 0.5 }, { p: 0.5 });
+    expect(penSeg.lineWidth).toBeCloseTo(3 * (0.45 + 0.5 * 0.95), 2);
+    expect(penSeg.alpha).toBeCloseTo(0.78 + 0.5 * 0.22, 2);
+
+    const hlSeg = computeStrokeSegmentStyle('highlighter', 3, { p: 0.9 }, { p: 0.9 });
+    expect(hlSeg.lineWidth).toBeCloseTo(9.6, 1);
+    expect(hlSeg.alpha).toBeCloseTo(0.34, 2);
+
+    const uprightCallig = computeStrokeSegmentStyle(
+      'calligraphy',
+      4,
+      { p: 0.5, tiltX: 0, tiltY: 0 },
+      { p: 0.5, tiltX: 0, tiltY: 0 }
+    );
+    const tiltedCallig = computeStrokeSegmentStyle(
+      'calligraphy',
+      4,
+      { p: 0.5, tiltX: 45, tiltY: 0 },
+      { p: 0.5, tiltX: 45, tiltY: 0 }
+    );
+    expect(tiltedCallig.lineWidth).toBeGreaterThan(uprightCallig.lineWidth);
+  });
+
+  it('shows Apple Pencil hover ring on pen hover and hides it on pointerleave', () => {
+    const fakePdfDoc = {
+      getPage: async () => ({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 612 * scale,
+          height: 792 * scale,
+        }),
+        render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
+        getTextContent: async () => ({ items: [] }),
+      }),
+    } as never;
+
+    const { container } = render(
+      React.createElement(PdfPageView, {
+        pdfDoc: fakePdfDoc,
+        documentId: 'doc_1',
+        pageNumber: 1,
+        scale: 1,
+        referenceWidth: 612,
+        annotations: [],
+        selectedAnnotationId: null,
+        searchQuery: '',
+        isSearchActivePage: false,
+        pulsingAnnotationId: null,
+        activeTool: 'ink',
+        activeStrokeColor: '#2563eb',
+        activeStrokeWidth: 3,
+        activeStrokeStyle: 'highlighter',
+        activeColorId: 'blue',
+        pageText: '',
+        isScannedDoc: false,
+        totalPages: 1,
+        pencilOnly: false,
+        capturedArea: null,
+        captureShapeMode: 'rect',
+        onChangeCapturedArea: () => {},
+        onCreateCapturedArea: () => {},
+        onSendCapturedArea: () => {},
+        onFinishInkStroke: () => {},
+        onFinishShape: () => {},
+        onPlaceTextNote: () => {},
+        onSelectAnnotation: () => {},
+        onMoveAnnotation: () => {},
+        onEraseAnnotation: () => {},
+        onSelectText: () => {},
+        registerPageRef: () => {},
+      })
+    );
+
+    const canvas = container.querySelector('canvas.pdf-ink-canvas') as HTMLCanvasElement;
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 612,
+      height: 792,
+      right: 612,
+      bottom: 792,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const hoverEv = new Event('pointermove', { bubbles: true });
+    Object.defineProperties(hoverEv, {
+      pointerId: { value: 11 },
+      pointerType: { value: 'pen' },
+      buttons: { value: 0 },
+      clientX: { value: 150 },
+      clientY: { value: 200 },
+    });
+    fireEvent(canvas, hoverEv);
+    expect(container.querySelector('.pencil-hover-ring')).toBeTruthy();
+
+    fireEvent.pointerLeave(canvas);
+    expect(container.querySelector('.pencil-hover-ring')).toBeNull();
   });
 });

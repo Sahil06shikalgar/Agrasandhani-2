@@ -57,6 +57,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useDevice } from '../../context/DeviceContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { exportBinaryFile } from '../../lib/nativeExport';
 import { loadPdfBytes } from '../../lib/storage';
@@ -69,6 +70,7 @@ import { findConflicts } from '../../lib/conflictDetect';
 import type {
   HighlightColor,
   InkStroke,
+  InkStyle,
   NormalizedRect,
   PdfAnnotation,
   ProjectDocument,
@@ -219,6 +221,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
   );
   const [strokeColor, setStrokeColor] = useState('#2563eb');
   const [strokeWidth, setStrokeWidth] = useState(3);
+  const [strokeStyle, setStrokeStyle] = useState<InkStyle>('pen');
   const [pendingTextNote, setPendingTextNote] = useState<{
     pageNumber: number;
     x: number;
@@ -232,7 +235,24 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
       setPendingTextDraft('');
     }
   }, [activeTool]);
-  const [pencilOnly, setPencilOnly] = useState(false);
+  const { effectiveInput: deviceInput } = useDevice();
+  const [pencilOnly, setPencilOnly] = useState(appSettings.pencilOnlyDefault ?? false);
+  const pencilOnlyTouchedRef = useRef(false);
+  useEffect(() => {
+    if (deviceInput === 'pencil' && !pencilOnlyTouchedRef.current) {
+      setPencilOnly(true);
+    }
+  }, [deviceInput]);
+  const [pencilTapHint, setPencilTapHint] = useState<{
+    x: number;
+    y: number;
+    label: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!pencilTapHint) return;
+    const t = window.setTimeout(() => setPencilTapHint(null), 900);
+    return () => window.clearTimeout(t);
+  }, [pencilTapHint]);
   const [fingerDraw, setFingerDraw] = useState(appSettings.fingerDraw ?? false);
   const [detectedInput, setDetectedInput] = useState<'pencil' | 'hand' | null>(null);
   const readerTrackerRef = useRef<PencilTracker>(createPencilTracker());
@@ -2515,6 +2535,34 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
                   aria-label={`Stroke color ${hex}`}
                 />
               ))}
+              <div
+                className="inline-flex"
+                role="group"
+                aria-label="Pen nib style"
+                style={{ gap: 2 }}
+              >
+                {(
+                  [
+                    { id: 'pen', label: 'Pen', title: 'Pressure-sensitive Pen' },
+                    { id: 'highlighter', label: 'Marker', title: 'Translucent Highlighter Marker' },
+                    { id: 'calligraphy', label: 'Nib', title: 'Tilt & Pressure Calligraphy Nib' },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`btn btn-xs ${strokeStyle === s.id ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => {
+                      setStrokeStyle(s.id);
+                      if (activeTool === 'eraser') setActiveTool('ink');
+                    }}
+                    title={s.title}
+                    aria-pressed={strokeStyle === s.id}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
               <select
                 className="relation-select"
                 value={strokeWidth}
@@ -2530,7 +2578,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
               <button
                 type="button"
                 className={`btn btn-xs ${pencilOnly ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setPencilOnly((prev) => !prev)}
+                onClick={() => {
+                  pencilOnlyTouchedRef.current = true;
+                  setPencilOnly((prev) => !prev);
+                }}
                 title="Ignore hand touch while drawing with Apple Pencil (lets 1 finger scroll)"
                 aria-pressed={pencilOnly}
               >
@@ -3719,6 +3770,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
                         activeTool={activeTool}
                         activeStrokeColor={strokeColor}
                         activeStrokeWidth={strokeWidth}
+                        activeStrokeStyle={strokeStyle}
                         activeColorId={activeColor}
                         pageText={pageTextsRef.current.get(pageNum) ?? ''}
                         isScannedDoc={activeDoc.isScanned}
@@ -3787,6 +3839,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
                         onSwitchToEraser={() => {
                           setActiveTool('eraser');
                           setShapesBarOpen(false);
+                        }}
+                        onTogglePenEraser={(cx, cy) => {
+                          setShapesBarOpen(false);
+                          const nextTool = activeTool === 'eraser' ? 'ink' : 'eraser';
+                          setActiveTool(nextTool);
+                          setPencilTapHint({
+                            x: cx,
+                            y: cy,
+                            label: nextTool === 'eraser' ? 'Eraser' : 'Pen',
+                          });
                         }}
                         onSelectText={(sel) => {
                           setTextSelection(sel);
@@ -4036,6 +4098,28 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
               </div>
             </form>
           </div>
+        </div>
+      )}
+      {pencilTapHint && (
+        <div
+          className="pencil-tap-hint"
+          style={{
+            position: 'fixed',
+            left: pencilTapHint.x,
+            top: pencilTapHint.y - 36,
+            transform: 'translateX(-50%)',
+            zIndex: 9999,
+            padding: '4px 10px',
+            borderRadius: 999,
+            background: '#171717',
+            color: '#ffffff',
+            fontSize: 12,
+            fontWeight: 600,
+            pointerEvents: 'none',
+            boxShadow: '0 4px 14px rgba(0,0,0,0.22)',
+          }}
+        >
+          {pencilTapHint.label}
         </div>
       )}
     </section>

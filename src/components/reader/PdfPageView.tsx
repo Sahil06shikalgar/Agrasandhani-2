@@ -4,6 +4,7 @@ import { Star, StickyNote } from 'lucide-react';
 import type {
   HighlightColor,
   InkStroke,
+  InkStyle,
   NormalizedRect,
   PdfAnnotation,
   Point2D,
@@ -24,10 +25,13 @@ import {
 import {
   attachTouchDrawingGuard,
   classifyPointerInput,
+  computeStrokeSegmentStyle,
+  createPencilDoubleTapDetector,
   createPencilTracker,
   drawSmoothInkStroke,
   getSmoothedPressure,
   isLikelyPalmTouch,
+  type PencilDoubleTapDetector,
   type PencilTracker,
 } from '../../lib/pencilInput';
 import { normalizedRectsFromRange } from '../../lib/pdfSelection';
@@ -152,6 +156,7 @@ export interface PdfPageViewProps {
   activeTool: ReaderTool;
   activeStrokeColor: string;
   activeStrokeWidth: number;
+  activeStrokeStyle?: InkStyle;
   activeColorId: HighlightColor;
   pageText: string;
   isScannedDoc?: boolean;
@@ -176,6 +181,7 @@ export interface PdfPageViewProps {
   onMoveAnnotation: (ann: PdfAnnotation, dx: number, dy: number) => void;
   onEraseAnnotation: (annotationId: string) => void;
   onSwitchToEraser?: () => void;
+  onTogglePenEraser?: (clientX: number, clientY: number) => void;
   onSelectText: (selection: TextSelectionInfo) => void;
   onQuickMarkup?: (selection: TextSelectionInfo, type: 'highlight' | 'underline') => void;
   registerPageRef: (pageNumber: number, el: HTMLDivElement | null) => void;
@@ -254,6 +260,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   activeTool,
   activeStrokeColor,
   activeStrokeWidth,
+  activeStrokeStyle = 'pen',
   activeColorId,
   pageText,
   isScannedDoc = false,
@@ -278,6 +285,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   onMoveAnnotation,
   onEraseAnnotation,
   onSwitchToEraser,
+  onTogglePenEraser,
   onSelectText,
   onQuickMarkup,
   registerPageRef,
@@ -337,6 +345,8 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   const fallbackTrackerRef = useRef<PencilTracker | null>(null);
   const tracker =
     inputTracker ?? (fallbackTrackerRef.current ??= createPencilTracker());
+  const doubleTapRef = useRef<PencilDoubleTapDetector>(createPencilDoubleTapDetector());
+  const [penHover, setPenHover] = useState<{ x: number; y: number } | null>(null);
   const isOverlayInteractiveRef = useRef(false);
   const pencilOnlyRef = useRef(pencilOnly);
   pencilOnlyRef.current = pencilOnly;
@@ -655,7 +665,8 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
               pageSize.width,
               pageSize.height,
               dx,
-              dy
+              dy,
+              stroke.style ?? 'pen'
             );
           }
           if (selectedAnnotationId === ann.id && minInkX <= maxInkX) {
@@ -757,6 +768,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   const inkCtxRef = useRef<CanvasRenderingContext2D | null>(null);
 
   const handleInkPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    setPenHover(null);
     if (pinchActiveRef?.current) return;
     e.stopPropagation();
     const detected = tracker.markDown(e.nativeEvent);
@@ -764,6 +776,22 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       onDetectInput?.(detected);
     }
     if (tracker.shouldIgnoreTouch(e.nativeEvent, pencilOnly && !fingerDraw)) return;
+
+    if (
+      e.pointerType === 'pen' &&
+      (activeTool === 'ink' || activeTool === 'eraser') &&
+      onTogglePenEraser &&
+      doubleTapRef.current.onDown({
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        now: performance.now(),
+      })
+    ) {
+      e.preventDefault();
+      onTogglePenEraser(e.clientX, e.clientY);
+      return;
+    }
 
     const currentLock = activeStrokePointerRef.current;
     if (currentLock && currentLock.id !== e.pointerId) {
@@ -869,12 +897,18 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       inkCtxRef.current = ctx;
       if (ctx) {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const seg = computeStrokeSegmentStyle(
+          activeStrokeStyle,
+          activeStrokeWidth,
+          inkPointsRef.current[0],
+          inkPointsRef.current[0]
+        );
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.fillStyle = activeStrokeColor;
-        const r = Math.max(0.8, activeStrokeWidth * (p0 !== undefined ? 0.45 + p0 * 0.9 : 0.5)) * 0.5;
+        ctx.globalAlpha = seg.alpha;
         ctx.beginPath();
-        ctx.arc(nx * pageSize.width, ny * pageSize.height, r, 0, Math.PI * 2);
+        ctx.arc(nx * pageSize.width, ny * pageSize.height, seg.lineWidth * 0.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
@@ -955,6 +989,11 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     const nx = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
     const ny = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
 
+    if (e.pointerType === 'pen' && e.buttons === 0 && !activeStrokePointerRef.current) {
+      setPenHover({ x: nx * pageSize.width, y: ny * pageSize.height });
+      return;
+    }
+
     if (activeTool === 'eraser' && isErasingRef.current) {
       const hit = hitTestAnnotation(nx, ny);
       if (hit) onEraseAnnotation(hit.id);
@@ -1004,13 +1043,14 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           prev?.p,
           sample.pointerType
         );
-        pts.push({
+        const currPt: Point2D = {
           x: sx,
           y: sy,
           p: pressure,
           tiltX: sample.pointerType === 'pen' ? sample.tiltX : undefined,
           tiltY: sample.pointerType === 'pen' ? sample.tiltY : undefined,
-        });
+        };
+        pts.push(currPt);
 
         if (ctx && prev) {
           const prevPxX = prev.x * pageSize.width;
@@ -1021,16 +1061,15 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           const midY = (prevPxY + curPxY) * 0.5;
           const startMid = lastSmoothMidRef.current ?? { x: prevPxX, y: prevPxY };
 
-          const avgP =
-            pressure !== undefined
-              ? ((prev.p ?? pressure) + pressure) * 0.5
-              : undefined;
+          const seg = computeStrokeSegmentStyle(
+            activeStrokeStyle,
+            activeStrokeWidth,
+            prev,
+            currPt
+          );
           ctx.beginPath();
-          ctx.lineWidth =
-            avgP !== undefined
-              ? Math.max(0.8, activeStrokeWidth * (0.45 + avgP * 0.95))
-              : activeStrokeWidth;
-          ctx.globalAlpha = avgP !== undefined ? Math.min(1, 0.78 + avgP * 0.22) : 1;
+          ctx.lineWidth = seg.lineWidth;
+          ctx.globalAlpha = seg.alpha;
           ctx.moveTo(startMid.x, startMid.y);
           ctx.quadraticCurveTo(prevPxX, prevPxY, midX, midY);
           ctx.stroke();
@@ -1254,6 +1293,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         onFinishInkStroke(pageNumber, {
           color: activeStrokeColor,
           width: activeStrokeWidth,
+          style: activeStrokeStyle,
           points: committedPts,
         });
       }
@@ -1324,6 +1364,14 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
 
   const handleInkPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     tracker.markUpOrCancel(e.nativeEvent);
+    if (e.pointerType === 'pen' && (activeTool === 'ink' || activeTool === 'eraser')) {
+      doubleTapRef.current.onUp({
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        now: performance.now(),
+      });
+    }
     if (
       !activeStrokePointerRef.current ||
       e.pointerId !== activeStrokePointerRef.current.id ||
@@ -1337,6 +1385,10 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
 
   const handleInkPointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
     tracker.markUpOrCancel(e.nativeEvent);
+    if (e.pointerType === 'pen') {
+      doubleTapRef.current.reset();
+      setPenHover(null);
+    }
     // Ignore pointercancel from resting palms/secondary fingers so they never kill an active Pencil stroke!
     if (
       !activeStrokePointerRef.current ||
@@ -2191,7 +2243,46 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         onPointerMove={handleInkPointerMove}
         onPointerUp={handleInkPointerUp}
         onPointerCancel={handleInkPointerCancel}
+        onPointerLeave={() => setPenHover(null)}
       />
+
+      {penHover && isOverlayInteractive && (
+        <div
+          className="pencil-hover-ring"
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            left: penHover.x,
+            top: penHover.y,
+            width:
+              activeTool === 'eraser'
+                ? 24
+                : activeStrokeStyle === 'highlighter'
+                  ? Math.max(10, activeStrokeWidth * 3.2)
+                  : Math.max(6, activeStrokeWidth + 2),
+            height:
+              activeTool === 'eraser'
+                ? 24
+                : activeStrokeStyle === 'highlighter'
+                  ? Math.max(10, activeStrokeWidth * 3.2)
+                  : Math.max(6, activeStrokeWidth + 2),
+            transform: 'translate(-50%, -50%)',
+            borderRadius: '50%',
+            pointerEvents: 'none',
+            zIndex: 12,
+            border:
+              activeTool === 'eraser'
+                ? '1.5px dashed #ef4444'
+                : `1.5px solid ${activeStrokeColor}`,
+            background:
+              activeTool === 'eraser'
+                ? 'rgba(239, 68, 68, 0.10)'
+                : activeStrokeStyle === 'highlighter'
+                  ? `${activeStrokeColor}44`
+                  : `${activeStrokeColor}22`,
+          }}
+        />
+      )}
 
       {capturedArea && capturedArea.pageNumber === pageNumber && (
         <div

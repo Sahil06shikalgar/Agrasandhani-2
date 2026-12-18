@@ -26,10 +26,13 @@ export interface Point2D {
   tiltY?: number;
 }
 
+export type InkStyle = 'pen' | 'highlighter' | 'calligraphy';
+
 export interface InkStroke {
   points: Point2D[];
   color?: string;
   width?: number;
+  style?: InkStyle;
 }
 
 export interface ShapeGeometry {
@@ -287,6 +290,7 @@ export interface SpaceLink {
 export interface WorkspaceInkStroke {
   color: string;
   width: number;
+  style?: InkStyle;
   points: Point2D[];
 }
 
