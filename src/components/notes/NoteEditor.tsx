@@ -1848,6 +1848,7 @@ export const NoteEditor: React.FC = () => {
                       return;
                     }
                     if (!isInkMode) return;
+                    setPenHover(null);
                     e.stopPropagation();
                     const detected = notesTrackerRef.current.markDown(e.nativeEvent);
                     if (detected === 'pencil' || detected === 'hand') {

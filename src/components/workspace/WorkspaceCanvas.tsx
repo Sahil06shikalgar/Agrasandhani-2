@@ -70,8 +70,6 @@ import {
   touchMidpoint,
 } from '../../lib/pinchZoom';
 import {
-  findSnapCandidate,
-  findNearestEdgeCard,
   findTrainLinks,
   hasTrainNeighbour,
   sortTrainMembers,
@@ -213,7 +211,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     addWorkspaceInkStroke,
     undoWorkspaceInk,
     eraseWorkspaceInkAt,
-    joinThoughtTrain,
     detachFromThoughtTrain,
     setThoughtTrainColor,
   } = useWorkspace();
@@ -253,6 +250,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const magicDragRef = useRef<typeof magicDrag>(null);
   const bendDragRef = useRef<{ linkId: string; pointerId: number } | null>(null);
   const [bendPreview, setBendPreview] = useState<Record<string, { x: number; y: number }>>({});
+  const anchorDragRef = useRef<{
+    linkId: string;
+    end: 'source' | 'target';
+    pointerId: number;
+  } | null>(null);
+  const [anchorPreview, setAnchorPreview] = useState<
+    Record<string, { source?: { x: number; y: number }; target?: { x: number; y: number } }>
+  >({});
   const [relationLabel, setRelationLabel] = useState<string>('supports');
   const [showQuickIdeaForm, setShowQuickIdeaForm] = useState(false);
   const [ideaTitle, setIdeaTitle] = useState('');
@@ -1415,94 +1420,16 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     } else if ((drag.type === 'excerpt' || drag.type === 'idea') && drag.id) {
       const clampedX = Math.max(8, Math.round(drag.origX + dx));
       const clampedY = Math.max(8, Math.round(drag.origY + dy));
-      let previewDx = clampedX - drag.origX;
-      let previewDy = clampedY - drag.origY;
-      // Magnetic snap: pull flush against a nearby card edge (train of thoughts).
-      const base = getCardBox(drag.id);
-      if (base) {
-        const others = [...visibleExcerpts, ...visibleIdeas]
-          .map((c) => {
-            const b = getCardBox(c.id);
-            return b ? { ...b, id: c.id } : null;
-          })
-          .filter((b): b is CardRect => b !== null && b.id !== drag.id);
-        const draggedRect = {
-          id: drag.id,
-          x: drag.origX + previewDx,
-          y: drag.origY + previewDy,
-          w: base.w,
-          h: base.h,
-        };
-        const candidate = findSnapCandidate(draggedRect, others, 30 / zoom);
-        const prevSnap = snapTargetRef.current;
-        if (prevSnap && prevSnap.cardId === drag.id) {
-          cardElementsRef.current.get(prevSnap.targetId)?.classList.remove('magnet-target');
-        }
-        if (magnetNearRef.current) {
-          cardElementsRef.current
-            .get(magnetNearRef.current)
-            ?.classList.remove('magnet-near');
-          magnetNearRef.current = null;
-        }
-        const edgePoints = (
-          side: string,
-          targetRect: CardRect,
-          rectNow: CardRect
-        ) => {
-          const tcy = targetRect.y + targetRect.h / 2;
-          const tcx = targetRect.x + targetRect.w / 2;
-          const dcy = rectNow.y + rectNow.h / 2;
-          const dcx = rectNow.x + rectNow.w / 2;
-          if (side === 'left')
-            return { x1: rectNow.x + rectNow.w, y1: dcy, x2: targetRect.x, y2: tcy };
-          if (side === 'right')
-            return { x1: rectNow.x, y1: dcy, x2: targetRect.x + targetRect.w, y2: tcy };
-          if (side === 'top')
-            return { x1: dcx, y1: rectNow.y + rectNow.h, x2: tcx, y2: targetRect.y };
-          return { x1: dcx, y1: rectNow.y, x2: tcx, y2: targetRect.y + targetRect.h };
-        };
-        if (candidate) {
-          previewDx = Math.max(8, candidate.x) - drag.origX;
-          previewDy = Math.max(8, candidate.y) - drag.origY;
-          snapTargetRef.current = { cardId: drag.id, targetId: candidate.targetId };
-          cardElementsRef.current.get(candidate.targetId)?.classList.add('magnet-target');
-          const targetRect = others.find((o) => o.id === candidate.targetId);
-          if (targetRect) {
-            setMagnetLine(
-              edgePoints(candidate.side, targetRect, {
-                ...draggedRect,
-                x: drag.origX + previewDx,
-                y: drag.origY + previewDy,
-              })
-            );
-          }
-        } else {
-          snapTargetRef.current = null;
-          // Magnetic pull: nearest card within merge range tugs the drag.
-          const wide = findSnapCandidate(draggedRect, others, 150 / zoom);
-          if (wide) {
-            const pullRange = 150 / zoom;
-            const strength = 1 - wide.distance / pullRange;
-            const pull = 0.15 + 0.4 * Math.max(0, strength);
-            previewDx += (wide.x - drag.origX - previewDx) * pull;
-            previewDy += (wide.y - drag.origY - previewDy) * pull;
-            cardElementsRef.current.get(wide.targetId)?.classList.add('magnet-near');
-            magnetNearRef.current = wide.targetId;
-            const targetRect = others.find((o) => o.id === wide.targetId);
-            if (targetRect) {
-              setMagnetLine(
-                edgePoints(wide.side, targetRect, {
-                  ...draggedRect,
-                  x: drag.origX + previewDx,
-                  y: drag.origY + previewDy,
-                })
-              );
-            }
-          } else {
-            setMagnetLine(null);
-          }
-        }
+      const previewDx = clampedX - drag.origX;
+      const previewDy = clampedY - drag.origY;
+      snapTargetRef.current = null;
+      if (magnetNearRef.current) {
+        cardElementsRef.current
+          .get(magnetNearRef.current)
+          ?.classList.remove('magnet-near');
+        magnetNearRef.current = null;
       }
+      setMagnetLine(null);
       dragPreviewRef.current = { dx: previewDx, dy: previewDy };
       const cardEl = cardElementsRef.current.get(drag.id);
       if (cardEl) {
@@ -1670,52 +1597,21 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
 
     if ((drag.type === 'excerpt' || drag.type === 'idea') && (preview.dx !== 0 || preview.dy !== 0)) {
-      if (snap && snap.cardId === drag.id) {
-        joinThoughtTrain(drag.id, snap.targetId);
-        setChainFocusId(drag.id);
-      } else if (
-        (() => {
-          const base = getCardBox(drag.id);
-          if (!base) return false;
-          const dropped: CardRect = {
-            ...base,
-            id: drag.id,
-            x: Math.max(8, drag.origX + preview.dx),
-            y: Math.max(8, drag.origY + preview.dy),
-          };
-          const others = [...visibleExcerpts, ...visibleIdeas]
-            .map((c) => {
-              const b = getCardBox(c.id);
-              return b ? { ...b, id: c.id } : null;
-            })
-            .filter((b): b is CardRect => b !== null && b.id !== drag.id);
-          const near = findNearestEdgeCard(dropped, others);
-          if (near) {
-            joinThoughtTrain(drag.id, near.targetId);
-            setChainFocusId(drag.id);
-            return true;
-          }
-          return false;
-        })()
-      ) {
-        // Merged at a distance — cards stay distinct, connector spans the gap.
-      } else {
-        const chainId = chainIdOfCard(drag.id);
-        if (chainId) {
-          const base = getCardBox(drag.id);
-          const rects: CardRect[] = [...visibleExcerpts, ...visibleIdeas]
-            .map((c): CardRect | null => {
-              const b = getCardBox(c.id);
-              if (!b) return null;
-              return c.id === drag.id
-                ? { ...b, id: c.id, x: Math.max(8, drag.origX + preview.dx), y: Math.max(8, drag.origY + preview.dy) }
-                : { ...b, id: c.id };
-            })
-            .filter((b): b is CardRect => Boolean(b));
-          const mine = rects.find((r) => r.id === drag.id) ?? (base ? { ...base, id: drag.id } : undefined);
-          if (mine && !hasTrainNeighbour(mine, chainId, rects, chainIdOfCard)) {
-            detachFromThoughtTrain(drag.id);
-          }
+      const chainId = chainIdOfCard(drag.id);
+      if (chainId) {
+        const base = getCardBox(drag.id);
+        const rects: CardRect[] = [...visibleExcerpts, ...visibleIdeas]
+          .map((c): CardRect | null => {
+            const b = getCardBox(c.id);
+            if (!b) return null;
+            return c.id === drag.id
+              ? { ...b, id: c.id, x: Math.max(8, drag.origX + preview.dx), y: Math.max(8, drag.origY + preview.dy) }
+              : { ...b, id: c.id };
+          })
+          .filter((b): b is CardRect => Boolean(b));
+        const mine = rects.find((r) => r.id === drag.id) ?? (base ? { ...base, id: drag.id } : undefined);
+        if (mine && !hasTrainNeighbour(mine, chainId, rects, chainIdOfCard)) {
+          detachFromThoughtTrain(drag.id);
         }
       }
     }
@@ -2837,16 +2733,118 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       const sourceBox = getCardBox(link.source.id);
                       const targetBox = getCardBox(link.target.id);
                       if (!sourceBox || !targetBox) return null;
+                      const srcAnchor = anchorPreview[link.id]?.source ?? link.sourceAnchor;
+                      const tgtAnchor = anchorPreview[link.id]?.target ?? link.targetAnchor;
                       const start = {
-                        x: sourceBox.x + sourceBox.w * link.sourceAnchor.x,
-                        y: sourceBox.y + sourceBox.h * link.sourceAnchor.y,
+                        x: sourceBox.x + sourceBox.w * srcAnchor.x,
+                        y: sourceBox.y + sourceBox.h * srcAnchor.y,
                       };
                       const end = {
-                        x: targetBox.x + targetBox.w * link.targetAnchor.x,
-                        y: targetBox.y + targetBox.h * link.targetAnchor.y,
+                        x: targetBox.x + targetBox.w * tgtAnchor.x,
+                        y: targetBox.y + targetBox.h * tgtAnchor.y,
                       };
                       const bend = bendPreview[link.id] ?? link.bend;
                       const curve = buildWhipPath(start, end, bend);
+                      const renderDraggableStar = (
+                        which: 'source' | 'target',
+                        pt: { x: number; y: number },
+                        box: CardBox
+                      ) => (
+                        <g
+                          style={{ cursor: 'grab', pointerEvents: 'auto', touchAction: 'none' }}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            anchorDragRef.current = {
+                              linkId: link.id,
+                              end: which,
+                              pointerId: e.pointerId,
+                            };
+                            try {
+                              (e.currentTarget as SVGGElement).setPointerCapture(e.pointerId);
+                            } catch {
+                              // Ignore synthetic capture failure
+                            }
+                          }}
+                          onPointerMove={(e) => {
+                            const drag = anchorDragRef.current;
+                            if (
+                              !drag ||
+                              drag.linkId !== link.id ||
+                              drag.end !== which ||
+                              e.pointerId !== drag.pointerId
+                            ) {
+                              return;
+                            }
+                            const rect = viewportRef.current?.getBoundingClientRect();
+                            if (!rect || !viewportRef.current) return;
+                            const stageX =
+                              (e.clientX - rect.left + viewportRef.current.scrollLeft) / zoom;
+                            const stageY =
+                              (e.clientY - rect.top + viewportRef.current.scrollTop) / zoom;
+                            const nx = Math.min(1, Math.max(0, (stageX - box.x) / Math.max(box.w, 1)));
+                            const ny = Math.min(1, Math.max(0, (stageY - box.y) / Math.max(box.h, 1)));
+                            setAnchorPreview((prev) => ({
+                              ...prev,
+                              [link.id]: {
+                                ...prev[link.id],
+                                [which]: { x: nx, y: ny },
+                              },
+                            }));
+                          }}
+                          onPointerUp={(e) => {
+                            const drag = anchorDragRef.current;
+                            if (
+                              !drag ||
+                              drag.linkId !== link.id ||
+                              drag.end !== which ||
+                              e.pointerId !== drag.pointerId
+                            ) {
+                              return;
+                            }
+                            anchorDragRef.current = null;
+                            const nextAnchor = anchorPreview[link.id]?.[which];
+                            if (nextAnchor) {
+                              updateSpaceLink(
+                                link.id,
+                                which === 'source'
+                                  ? { sourceAnchor: nextAnchor }
+                                  : { targetAnchor: nextAnchor }
+                              );
+                            }
+                            setAnchorPreview((prev) => {
+                              const next = { ...prev };
+                              delete next[link.id];
+                              return next;
+                            });
+                          }}
+                          onPointerCancel={(e) => {
+                            const drag = anchorDragRef.current;
+                            if (
+                              !drag ||
+                              drag.linkId !== link.id ||
+                              drag.end !== which ||
+                              e.pointerId !== drag.pointerId
+                            ) {
+                              return;
+                            }
+                            anchorDragRef.current = null;
+                            setAnchorPreview((prev) => {
+                              const next = { ...prev };
+                              delete next[link.id];
+                              return next;
+                            });
+                          }}
+                        >
+                          <circle cx={pt.x} cy={pt.y} r="16" fill="transparent" />
+                          <polygon
+                            points={starPoints(pt.x, pt.y, 10)}
+                            fill={link.color}
+                            stroke="var(--surface)"
+                            strokeWidth="1.5"
+                          />
+                        </g>
+                      );
                       return (
                         <g key={link.id}>
                           <path
@@ -2858,18 +2856,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                             opacity={link.status === 'broken' ? 0.45 : 0.95}
                             strokeDasharray={link.status === 'broken' ? '6 5' : undefined}
                           />
-                          <polygon
-                            points={starPoints(start.x, start.y, 10)}
-                            fill={link.color}
-                            stroke="var(--surface)"
-                            strokeWidth="1.5"
-                          />
-                          <polygon
-                            points={starPoints(end.x, end.y, 10)}
-                            fill={link.color}
-                            stroke="var(--surface)"
-                            strokeWidth="1.5"
-                          />
+                          {renderDraggableStar('source', start, sourceBox)}
+                          {renderDraggableStar('target', end, targetBox)}
                           {magicPencilActive && (
                             <circle
                               cx={curve.midpoint.x}

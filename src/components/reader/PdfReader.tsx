@@ -2616,14 +2616,24 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
           className="captured-area-bar"
           role="region"
           aria-label="Captured area actions"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'nowrap',
+            gap: 8,
+            whiteSpace: 'nowrap',
+          }}
         >
-          <div className="inline-flex items-center gap-2">
-            <span className="text-xs font-semibold">
-              Selected Area · Page {capturedArea.pageNumber}
+          <div
+            className="inline-flex items-center gap-2"
+            style={{ flexShrink: 0, flexWrap: 'nowrap' }}
+          >
+            <span className="text-xs font-semibold" style={{ whiteSpace: 'nowrap' }}>
+              p.{capturedArea.pageNumber}
             </span>
             <span
               className="capture-drag-pill"
-              style={{ position: 'static', transform: 'none' }}
+              style={{ position: 'static', transform: 'none', flexShrink: 0 }}
               draggable
               onDragStart={(e) => {
                 e.dataTransfer.setData('text/agrasandhani-area', '1');
@@ -2636,23 +2646,26 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
                 }
               }}
               title="Drag and drop onto Workspace or Notes"
+              aria-label="Drag to Workspace"
             >
-              ⋮⋮ Drag to Workspace
+              ⋮⋮ Drag
             </span>
           </div>
 
           <div
             className="inline-flex items-center gap-2"
-            style={{ flexWrap: 'wrap' }}
+            style={{ flexWrap: 'nowrap', flexShrink: 0 }}
           >
             <button
               type="button"
               className="btn btn-primary btn-xs"
               disabled={isBusy}
               onClick={() => void handleSendAreaToWorkspace()}
+              title="Send captured area to Workspace"
+              aria-label="Send to Workspace"
             >
               <BookmarkPlus size={13} />
-              <span>{isBusy ? 'Adding…' : 'Send to Workspace'}</span>
+              <span>{isBusy ? 'Adding…' : 'Send'}</span>
             </button>
             <button
               type="button"
@@ -2678,16 +2691,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({ toolbarPortalTarget = null
               aria-label="Link captured area"
             >
               <Spline size={13} />
-              <span>Link Area</span>
+              <span>Link</span>
             </button>
             <button
               type="button"
               className="btn btn-secondary btn-xs"
               disabled={isBusy}
               onClick={() => void handleExportPagePng(capturedArea)}
+              title="Export captured area as PNG"
+              aria-label="Export Area PNG"
             >
               <Camera size={13} />
-              <span>Export Area PNG</span>
+              <span>PNG</span>
             </button>
             <button
               type="button"

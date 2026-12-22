@@ -1,4 +1,4 @@
-const CACHE_NAME = 'agrasandhani-shell-v6';
+const CACHE_NAME = 'agrasandhani-shell-v7';
 const OFFLINE_URL = '/index.html';
 const PRECACHE_ASSETS = ['/manifest.webmanifest', '/icon.svg'];
 
@@ -38,6 +38,13 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
+    return;
+  }
 
   if (request.mode === 'navigate') {
     event.respondWith(
@@ -61,13 +68,17 @@ self.addEventListener('fetch', (event) => {
         const cached = await caches.match(request);
         if (cached && !isHtml(cached)) return cached;
 
-        const response = await fetch(request);
-        // A missing hashed asset is rewritten to index.html by the SPA
-        // fallback. Never hand HTML to a module/worker loader.
-        if (isHtml(response)) {
-          return new Response('', { status: 404, statusText: 'Asset not found' });
+        try {
+          const response = await fetch(request);
+          // A missing hashed asset is rewritten to index.html by the SPA
+          // fallback. Never hand HTML to a module/worker loader.
+          if (isHtml(response)) {
+            return new Response('', { status: 404, statusText: 'Asset not found' });
+          }
+          return response;
+        } catch {
+          return cached || Response.error();
         }
-        return response;
       })()
     );
     return;

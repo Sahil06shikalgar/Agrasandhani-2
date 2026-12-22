@@ -2481,15 +2481,17 @@ html[data-reduce-motion="true"] *,html[data-reduce-motion="true"] *:before,html[
 .thought-chain-nav{min-width:32px;min-height:32px;padding:4px}
 .thought-chain-dot{flex-shrink:0}
 
-/* ---- Unified navbar: tool options live in the MIDDLE column (one row) ---- */
-.workspace-unified-navbar{height:auto;min-height:48px;grid-template-columns:minmax(0,1fr) minmax(0,auto) auto;column-gap:12px;align-items:center}
-.right-pane-tool-options{grid-column:2;grid-row:1;min-height:0;border-top:0;border-left:1px solid var(--border);background:transparent;padding:2px 8px 2px 12px;max-width:100%}
+/* ---- Unified navbar: fixed 48px height on desktop, single-row tool options ---- */
+.workspace-unified-navbar{height:48px;min-height:48px;grid-template-columns:minmax(0,1fr) minmax(0,auto) auto;column-gap:12px;align-items:center}
+.right-pane-tool-options{grid-column:2;grid-row:1;min-height:0;height:44px;border-top:0;border-left:1px solid var(--border);background:transparent;padding:2px 8px 2px 12px;max-width:100%;display:flex;align-items:center;overflow-x:auto;scrollbar-width:none}
 .right-pane-tool-options:empty{display:none}
-.right-pane-tool-options .markup-toolbar{border-bottom:0;background:transparent;padding:2px 4px;flex-wrap:nowrap}
-.unified-navbar-right{grid-column:3;min-width:0}
+.right-pane-tool-options::-webkit-scrollbar{display:none}
+.right-pane-tool-options .markup-toolbar,
+.right-pane-tool-options .pane-tool-options{border-bottom:0;background:transparent;padding:2px 4px;flex-wrap:nowrap;white-space:nowrap;overflow-x:auto;scrollbar-width:none}
+.unified-navbar-right{grid-column:3;min-width:0;height:44px}
 @media (max-width: 900px){
-  .workspace-unified-navbar{grid-template-columns:minmax(0,1fr) auto}
-  .right-pane-tool-options{grid-column:1/-1;grid-row:2;border-top:1px solid var(--border);background:var(--surface-subtle)}
+  .workspace-unified-navbar{height:auto;min-height:48px;grid-template-columns:minmax(0,1fr) auto}
+  .right-pane-tool-options{grid-column:1/-1;grid-row:2;height:42px;border-top:1px solid var(--border);border-left:0;background:var(--surface-subtle)}
 }
 .settings-tools-group{margin:6px 0 2px;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--text-muted)}
 .acts-list-item.is-downloaded{border-left:4px solid #16a34a;background:var(--accent-soft)}
@@ -2945,6 +2947,11 @@ select.relation-select,select.doc-select,select.sort-select{max-width:min(200px,
 .pdf-reader-shell > .markup-toolbar,
 .pdf-reader-shell > .captured-area-bar {
   padding-left: 64px;
+  height: 44px;
+  min-height: 44px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .capture-drag-pill {
@@ -2965,4 +2972,148 @@ select.relation-select,select.doc-select,select.sort-select{max-width:min(200px,
 [data-theme="slate"] .capture-handle {
   background: #242424;
   border-color: #fafafa;
+}
+
+/* ---- Unified topbar: keep PDF controls, Workspace/Notes tabs, and actions readable without squashing ---- */
+.workspace-unified-navbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 8px;
+  height: auto;
+  min-height: 48px;
+}
+
+.workspace-unified-navbar:has(.unified-options-strip:not(:empty)) .unified-navbar-right {
+  display: flex;
+}
+
+.unified-navbar-pdf {
+  flex: 1 1 420px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.unified-navbar-pdf::-webkit-scrollbar {
+  display: none;
+}
+
+.unified-navbar-right {
+  grid-column: auto;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.unified-navbar-right::-webkit-scrollbar {
+  display: none;
+}
+
+.right-pane-tab-group {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+.right-pane-tab-group .right-pane-tab {
+  flex: 0 0 auto;
+  min-width: max-content;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.right-pane-tab svg,
+.workspace-unified-navbar .lucide {
+  flex-shrink: 0;
+}
+
+.right-pane-tool-options.unified-options-strip {
+  grid-column: auto;
+  grid-row: auto;
+  flex: 1 0 100%;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  border-left: 0;
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  background: var(--surface-subtle);
+  padding: 4px 10px;
+  -webkit-overflow-scrolling: touch;
+}
+.unified-options-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.unified-options-strip .pane-tool-options {
+  flex-wrap: nowrap;
+  width: max-content;
+  min-width: 100%;
+  background: transparent;
+  border: 0;
+  padding: 2px 4px;
+}
+
+.unified-options-strip .pane-tool-options-hint {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1024px) {
+  .unified-options-strip .pane-tool-options-hint {
+    display: none;
+  }
+}
+
+/* ---- Responsive scaling across desktop, tablet, and phone ---- */
+.pdf-reader-shell > .markup-toolbar,
+.pdf-reader-shell > .captured-area-bar {
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.pdf-reader-shell > .markup-toolbar::-webkit-scrollbar,
+.pdf-reader-shell > .captured-area-bar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .pdf-reader-shell > .markup-toolbar,
+  .pdf-reader-shell > .captured-area-bar {
+    padding-left: 52px;
+    padding-right: 8px;
+    height: 40px;
+    min-height: 40px;
+    gap: 6px;
+  }
+
+  .pdf-reader-shell > .captured-area-bar .capture-drag-pill {
+    padding: 3px 9px;
+    font-size: 11px;
+    min-height: 24px;
+  }
+}
+
+@media (max-width: 520px) {
+  .pdf-reader-shell > .captured-area-bar .btn-xs,
+  .pdf-reader-shell > .markup-toolbar .btn-xs {
+    padding: 3px 8px;
+    font-size: 11.5px;
+  }
+
+  .workspace-unified-navbar {
+    column-gap: 6px;
+  }
 }

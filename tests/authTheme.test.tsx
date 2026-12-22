@@ -19,5 +19,7 @@ describe('reading mode visibility', () => {
     expect(
       await screen.findByRole('button', { name: /Reading mode theme:/i })
     ).toBeInTheDocument();
+
+
   });
 });

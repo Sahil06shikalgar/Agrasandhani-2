@@ -12,6 +12,10 @@ import {
   markPointerUpOrCancel,
   shouldIgnoreTouchForPencil,
 } from '../src/lib/pencilInput';
+import {
+  classifyInkGesture,
+  recognizeAndSnapInkShape,
+} from '../src/lib/inkGestures';
 import { PdfPageView } from '../src/components/reader/PdfPageView';
 
 describe('Apple Pencil & Palm Rejection Input', () => {
@@ -580,5 +584,21 @@ describe('Apple Pencil & Palm Rejection Input', () => {
 
     fireEvent.pointerLeave(canvas);
     expect(container.querySelector('.pencil-hover-ring')).toBeNull();
+  });
+
+  it('never misclassifies a drawn circle (even with slight overlap) as a scribble eraser', () => {
+    const circlePts = Array.from({ length: 36 }, (_, i) => {
+      const theta = (i / 30) * Math.PI * 2; // goes slightly past 360°
+      return {
+        x: 300 + Math.cos(theta) * 60,
+        y: 300 + Math.sin(theta) * 55,
+      };
+    });
+
+    const gesture = classifyInkGesture(circlePts, 1, 1);
+    expect(gesture.kind).not.toBe('scribble');
+
+    const snapped = recognizeAndSnapInkShape(circlePts, 1, 1);
+    expect(snapped?.kind).toBe('circle');
   });
 });

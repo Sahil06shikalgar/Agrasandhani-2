@@ -87,10 +87,13 @@ export function classifyInkGesture(
   const densityRatio = pathLength / Math.max(diag, 1e-4);
 
   // 1. Rough / scribble movement -> Eraser
+  // Require >= 3 reversals on the primary axis and >= 5 total reversals so a
+  // single closed loop / hand-drawn circle (which has 2 X + 2 Y = 4 reversals
+  // and density ~2.22-2.5) is never misclassified as a scribble.
   const isHorizontalScribble =
-    reversalsX >= 2 && reversalsX + reversalsY >= 4 && densityRatio >= 2.3;
+    reversalsX >= 3 && reversalsX + reversalsY >= 5 && densityRatio >= 2.6;
   const isVerticalScribble =
-    reversalsY >= 3 && reversalsX + reversalsY >= 4 && densityRatio >= 2.7;
+    reversalsY >= 3 && reversalsX + reversalsY >= 5 && densityRatio >= 2.8;
 
   if (
     points.length >= 7 &&
@@ -98,7 +101,10 @@ export function classifyInkGesture(
     pxDiag >= 14 &&
     (isHorizontalScribble || isVerticalScribble)
   ) {
-    return { kind: 'scribble', minX, minY, maxX, maxY };
+    const snapped = recognizeAndSnapInkShape(points, pageWidth, pageHeight);
+    if (snapped?.kind !== 'circle') {
+      return { kind: 'scribble', minX, minY, maxX, maxY };
+    }
   }
 
   const start = points[0];
